@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from './database.mjs';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { readFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,7 +32,14 @@ function amount(n) {
   return +n;
 }
 
-export function createApp(file = ':memory:', officerKey = '', google = {}) {
+export function createApp(file = ':memory:', officerKey = '', google = {}, hosted = {}) {
+  const publicOrigin = hosted.publicOrigin ? new URL(hosted.publicOrigin) : null;
+  const pilotPassword = hosted.pilotPassword || '';
+  if (publicOrigin && (publicOrigin.protocol !== 'https:' || publicOrigin.pathname !== '/' || publicOrigin.search || publicOrigin.hash || publicOrigin.username || publicOrigin.password)) throw Error('Hosted origin must be an HTTPS origin.');
+  if (publicOrigin && pilotPassword.length < 24) throw Error('The private pilot requires a strong generated access password.');
+  const hashHeader = (value) => createHash('sha256').update(value).digest();
+  const expectedAuthorization = pilotPassword ? hashHeader('Basic ' + Buffer.from('pilot:' + pilotPassword).toString('base64')) : null;
+  const secureCookies = values => (publicOrigin ? values.map(v=>v+'; Secure') : values);
   const googleClientId = (google.clientId || '').trim();
   const googleClientSecret = (google.clientSecret || '').trim();
   const googleRedirectUri = (google.redirectUri || '').trim();
@@ -107,6 +114,10 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         await store.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
         await store.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
       }
+    }
+    if (pilotPassword) {
+      const salt = token();
+      await run('INSERT OR IGNORE INTO users(name,role,email,salt,hash) VALUES(?,?,?,?,?)','Pilot resident','Resident','pilot@example.test',salt,scryptSync(pilotPassword,salt,64));
     }
     await run(`UPDATE posts SET public_city=trim(substr(location,1,instr(location,' · ')-1))
       WHERE sid IS NULL AND public_city='' AND instr(location,' · ')>0`);
@@ -423,7 +434,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
   }
   const redirect = (res, location, cookies) => {
     const headers = { Location: location, 'Cache-Control': 'no-store' };
-    if (cookies) headers['Set-Cookie'] = cookies;
+    if (cookies) headers['Set-Cookie'] = secureCookies(Array.isArray(cookies)?cookies:[cookies]);
     res.writeHead(302, headers);
     res.end();
   };
@@ -431,6 +442,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     '/ui.mjs':'ui.mjs','/feed.mjs':'feed.mjs','/area.mjs':'area.mjs','/feed.css':'feed.css'};
   for(const name of ['park','road','water','faces']) assets['/photos/'+name+'.jpg']='photos/'+name+'.jpg';
   const allowedHosts = new Set(['localhost','127.0.0.1']);
+  if (publicOrigin) allowedHosts.add(publicOrigin.hostname.toLowerCase());
   if (process.env.LOKAVAAZ_LAN === '1') {
     for (const addresses of Object.values(networkInterfaces())) {
       for (const address of addresses || []) {
@@ -456,6 +468,12 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       check(hostMatch && allowedHosts.has(hostMatch[1]),'Use a permitted local address.',403);
       const parsedUrl = new URL(req.url,'http://localhost');
       const url = parsedUrl.pathname;
+      if (req.method === 'GET' && url === '/healthz') { await one('SELECT 1 AS ok'); return send(200,{ok:true}); }
+      if (expectedAuthorization && !timingSafeEqual(expectedAuthorization,hashHeader(req.headers.authorization || ''))) {
+        res.setHeader('WWW-Authenticate','Basic realm="Lokavaaz private pilot", charset="UTF-8"');
+        return send(401,{error:'Private test deployment. Sign in with the pilot access password.'});
+      }
+      const requestOrigin = publicOrigin ? publicOrigin.origin : 'http://'+req.headers.host;
       const splashFiles = {
         '/lokavaaz-splash.mp4':'lokavaaz-splash.mp4',
         '/lokavaaz-splash-wide.mp4':'lokavaaz-splash-wide.mp4',
@@ -485,7 +503,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       if (req.method === 'GET' && url === '/auth/google') {
         if (!googleEnabled) return redirect(res, '/?authError=google_not_configured');
         const oauthState = token();
-        const redirectUri = googleRedirectUri || `http://${req.headers.host}/auth/google/callback`;
+        const redirectUri = googleRedirectUri || `${requestOrigin}/auth/google/callback`;
         const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
         authUrl.searchParams.set('client_id', googleClientId);
         authUrl.searchParams.set('redirect_uri', redirectUri);
@@ -506,7 +524,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         const validState = returnedState && cookieState && returnedState.length === cookieState.length &&
           timingSafeEqual(Buffer.from(returnedState), Buffer.from(cookieState));
         if (!oauthCode || !validState) return redirect(res, '/?authError=invalid_state', clearState);
-        const redirectUri = googleRedirectUri || `http://${req.headers.host}/auth/google/callback`;
+        const redirectUri = googleRedirectUri || `${requestOrigin}/auth/google/callback`;
         const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -555,7 +573,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         return send(200,f.content,f.mime);
       }
       check(req.method === 'POST' && url.startsWith('/api/'),'Not found',404);
-      check(!req.headers.origin || req.headers.origin === 'http://'+req.headers.host,'Invalid origin.',403);
+      check(!req.headers.origin || req.headers.origin === requestOrigin,'Invalid origin.',403);
       check(req.headers['content-type'] === 'application/json','JSON required.',415);
       const chunks = [];
       let bytes = 0;
@@ -573,8 +591,8 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         const sid = token(), ttl = 60*60*24*7;
         (await run('DELETE FROM sessions WHERE token=? OR expires<=?',key,Date.now()));
         if (user) (await run('INSERT INTO sessions VALUES(?,?,?)',sid,user.id,Date.now()+ttl*1000));
-        res.setHeader('Set-Cookie',['lokavaaz='+sid+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(user ? ttl : 0),
-          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0']);
+        res.setHeader('Set-Cookie',secureCookies(['lokavaaz='+sid+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(user ? ttl : 0),
+          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0']));
         return send(200,{user});
       }
       return send(200,(await transact(async()=>{
@@ -605,6 +623,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL is required in production.');
   }
+  const hostedOrigin=process.env.RENDER_EXTERNAL_URL || process.env.LOKAVAAZ_PUBLIC_ORIGIN || '';
+  if (process.env.NODE_ENV === 'production' && (!hostedOrigin || !process.env.LOKAVAAZ_PILOT_PASSWORD || process.env.LOKAVAAZ_PILOT_PASSWORD.length<24)) {
+    throw new Error('The Render pilot requires an HTTPS origin and generated access password.');
+  }
   const dir=fileURLToPath(new URL('./data/',import.meta.url));
   if (!process.env.DATABASE_URL) mkdirSync(dir,{recursive:true});
   const port=Number(process.env.PORT || 4173);
@@ -633,7 +655,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     clientId: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     redirectUri: process.env.GOOGLE_REDIRECT_URI
-  });
+  },{publicOrigin:hostedOrigin,pilotPassword:process.env.LOKAVAAZ_PILOT_PASSWORD});
   try {
     await app.ready;
   } catch (error) {

@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: lokavaaz-pilot-harshith
+    runtime: node
+    plan: free
+    region: singapore
+    branch: render-pilot
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 24.12.0
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: lokavaaz-pilot-db
+          property: connectionString
+      - key: LOKAVAAZ_PILOT_PASSWORD
+        generateValue: true
+databases:
+  - name: lokavaaz-pilot-db
+    plan: free
+    region: singapore
+    databaseName: lokavaaz_pilot
+    user: lokavaaz
+    ipAllowList: []

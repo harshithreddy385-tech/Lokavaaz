@@ -367,6 +367,38 @@ test('feed shows the original post, photo and participation without a separate r
   assert.match(feedPost(posts.find(r=>r.id===10),{user}),/data-action="record:/);
 });
 
+test('hosted pilot requires access password and uses HTTPS-safe session cookies',async t=>{
+  const password='test-only-pilot-password-123456';
+  const host='https://lokavaaz-pilot.example.test';
+  const app=createApp(':memory:','',{}, {publicOrigin:host,pilotPassword:password});
+  await app.ready;
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(async()=>{await new Promise(resolve=>app.close(resolve));await app.closeDatabase();});
+  const base='http://127.0.0.1:'+app.address().port;
+  const authorization='Basic '+Buffer.from('pilot:'+password).toString('base64');
+  assert.equal((await fetch(base+'/healthz')).status,200);
+  assert.equal((await fetch(base+'/')).status,401);
+  assert.equal((await fetch(base+'/api/state',{headers:{authorization:'Basic wrong'}})).status,401);
+  assert.equal((await fetch(base+'/',{headers:{authorization}})).status,200);
+  const login=await fetch(base+'/api/login',{method:'POST',headers:{authorization,Origin:host,'Content-Type':'application/json'},body:JSON.stringify({email:'pilot@example.test',password})});
+  assert.equal(login.status,200);
+  const cookies=login.headers.getSetCookie();
+  const session=cookies.find(v=>v.startsWith('lokavaaz='));
+  assert.match(session,/; Secure/);
+  assert.match(session,/; HttpOnly/);
+  const cookie=session.split(';')[0];
+  const body=JSON.stringify({society:'Fictional test community',city:'Test city'});
+  const headers={authorization,cookie,Origin:host,'Content-Type':'application/json'};
+  assert.equal((await fetch(base+'/api/createCommunity',{method:'POST',headers:{...headers,Origin:'https://attacker.example.test'},body})).status,403);
+  const created=await fetch(base+'/api/createCommunity',{method:'POST',headers,body});
+  assert.equal(created.status,200);
+  assert.equal((await created.json()).user.role,'President');
+  const state=await (await fetch(base+'/api/state',{headers:{authorization,cookie:created.headers.getSetCookie().find(v=>v.startsWith('lokavaaz=')).split(';')[0]}})).json();
+  assert.equal(state.society.name,'Fictional test community');
+  assert.equal((await fetch(base+'/api/state')).status,401);
+});
+
 test('text size offers five ordered choices with a single selected value',()=>{
   assert.deepEqual(textSizes.map(x=>x.percent),[90,100,110,120,135]);
   assert.equal(normalizeTextSize(null),'standard');
