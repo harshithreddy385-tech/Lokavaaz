@@ -1,0 +1,430 @@
+import {readReport,browse} from './view-database.mjs';
+import {feedPost,feedLayout,feedControls} from './public/feed.mjs';
+import {areaUpdates,areaView,normalizeArea} from './public/area.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createApp} from './server.mjs';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {basename,dirname} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {seed} from './test-fixtures.mjs';
+
+async function fixture(t, file = ':memory:') {
+  // Sample records exist only in isolated test databases.
+  const temporary = file === ':memory:' ? mkdtempSync(join(tmpdir(),'lokavaaz-test-')) : null;
+  if (temporary) file=join(temporary,'test.sqlite');
+  const server=createApp(file, 'pilot-officer-code');
+  await server.ready;
+  const db=new DatabaseSync(file);
+  try {
+    if (!db.prepare('SELECT id FROM societies LIMIT 1').get()) {
+      db.exec('BEGIN');
+      try {
+        seed((sql,...args)=>db.prepare(sql).run(...args));
+        db.exec(`INSERT OR IGNORE INTO work_records(event,pid,title,budget,due)
+          SELECT h.id,p.id,p.title,p.budget,p.due FROM history h JOIN posts p ON p.id=h.pid
+          WHERE h.action='Completion submitted'`);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
+  } finally { db.close(); }
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{
+    if(server.listening)await new Promise(resolve=>server.close(resolve));
+    await server.closeDatabase();
+    if(temporary && dirname(temporary)===tmpdir() && basename(temporary).startsWith('lokavaaz-test-')) {
+      rmSync(temporary,{recursive:true,force:true});
+    }
+  });
+  const url='http://127.0.0.1:'+server.address().port;
+  const client=async as=>{
+    let cookie='';
+    async function send(route,body,status=200) {
+      const headers = {cookie, 'Content-Type':'application/json'};
+      const res=await fetch(url+route,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,headers});
+      if (res.headers.has('set-cookie')) cookie=res.headers.get('set-cookie').split(';')[0];
+      const obj=res.headers.get('content-type').includes('json')?await res.json():await res.arrayBuffer();
+      assert.equal(res.status,status,route+' returned '+res.status+' '+(obj?.error??''));
+      return obj;
+    }
+    const api=(name,body,status)=>send('/api/'+name,body,status);
+    api.state=()=>api('state');
+    api.post=async id=>(await api.state()).posts.find(p=>p.id===id);
+    api.file=(name,status)=>send('/file/'+name,null,status);
+    if(as)await api('demo',{as});
+    return api;
+  };
+  client.asset=name=>fetch(url+name);
+  client.stop=()=>new Promise(resolve=>server.close(resolve));
+  return client;
+}
+const draft={title:'A tree by the gate',body:'Plant a shade tree on the west side.',kind:'Proposal',topic:'Environment'};
+const decision={note:'Approved at the annual meeting.',budget:'550',due:'2028-04-01'};
+const proof={progress:100,note:'The new tree was inspected and watered at the gate.'};
+const report={location:'Ward A',department:'Water supply',title:'Supply issue',body:'Water pressure is low.',confirm:true};
+const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const register=(name,extra)=>({name,email:name+'@example.test',password:'temporary-demo',mode:'create',city:'Bengaluru',society:'Private '+name,...extra});
+
+test('area preferences are private and public referrals carry a searchable city',async t=>{
+  const c=await fixture(t), a=await c('resident'), b=await c('neighbor'), head=await c('president'), guest=await c();
+  await a('area',{city:'  Bengaluru  ',locality:' Ward 18 '});
+  assert.deepEqual((await a.state()).area,{city:'Bengaluru',locality:'Ward 18'});
+  assert.equal((await b.state()).area,null);
+  assert.equal((await guest.state()).area,null);
+  await guest('area',{city:'Bengaluru'},401);
+  await a('area',{city:'x'},400);
+  await a('area',{city:'Bengaluru',locality:'x'.repeat(101)},400);
+  const {pid:id}=await a('post',{...draft,kind:'Issue'});
+  const {pid}=await head('escalate',{id,...report,city:'Bengaluru',location:'Ward 18'});
+  const publicPost=await guest.post(pid);
+  assert.equal(publicPost.public_city,'Bengaluru');
+  assert.equal(publicPost.location,'Bengaluru · Ward 18');
+  assert.equal(await guest.post(id),undefined);
+  const state=await a.state();
+  const updates=areaUpdates(state.posts,state.society,state.area);
+  assert.ok(updates.some(x=>x.p.id===id && x.privatePost));
+  assert.ok(!updates.some(x=>x.p.id===pid)); // The linked case appears once.
+  await a('demo',{as:'resident'});
+  assert.equal((await a.state()).area.city,'Bengaluru');
+});
+
+test('area updates match cities and whole localities, sort activity, and respect time windows',async t=>{
+  const c=await fixture(t), resident=await c('resident');
+    const state=await resident.state();
+    const now=Date.now()+1000;
+    assert.equal(normalizeArea(' WARD–18 '),'ward 18');
+    const ward=areaUpdates(state.posts,state.society,{city:'bengaluru',locality:'Ward 18'},7,now);
+    assert.ok(ward.some(x=>x.p.id===13));
+    assert.ok(!areaUpdates(state.posts,state.society,{city:'Bengaluru',locality:'Ward 1'},7,now).some(x=>!x.privatePost));
+    assert.deepEqual(areaUpdates(state.posts,state.society,{city:'Mumbai'},30,now),[]);
+    assert.ok(areaUpdates(state.posts,state.society,{city:'Bengaluru'},30,now).length>=ward.length);
+    assert.ok(ward.every((x,i)=>!i||ward[i-1].event.stamp>=x.event.stamp));
+    const html=areaView({area:{city:'<City>',locality:''},society:null,updates:[],days:7,filter:'all'});
+    assert.match(html,/&lt;City&gt;/);
+    assert.doesNotMatch(html,/data-action="areaFilter:society"/);
+});
+
+test('saved post updates are personal, start at save time, and stay read across sessions',async t=>{
+  const c=await fixture(t), a=await c('resident'), b=await c('neighbor'), head=await c('president'), guest=await c();
+  const {pid:id}=await a('post',{...draft,kind:'Issue',urgent:true});
+  await a('comment',{id,body:'Before the bookmark.'});
+  await b('save',{id,save:true});
+  assert.deepEqual((await b.state()).notifications,[]);
+  await a('comment',{id,body:'A new observation.'});
+  await head('approve',{id,...decision});
+  await b('comment',{id,body:'My own comment.'});
+  let updates=(await b.state()).notifications;
+  assert.deepEqual(updates.map(n=>n.action).sort(),['Approved by president','New comment']);
+  assert.ok(updates.every(n=>!n.read && n.pid===id));
+  assert.deepEqual((await a.state()).notifications,[]);
+  assert.deepEqual((await guest.state()).notifications,[]);
+  await a('readNotifications',{key:updates[0].key},404);
+  await b('readNotifications',{key:updates[0].key});
+  await b('demo',{as:'neighbor'});
+  updates=(await b.state()).notifications;
+  assert.equal(updates.filter(n=>n.read).length,1);
+  await b('readNotifications',{all:true});
+  assert.ok((await b.state()).notifications.every(n=>n.read));
+  await b('save',{id,save:false});
+  assert.deepEqual((await b.state()).notifications,[]);
+  await b('save',{id,save:true});
+  assert.deepEqual((await b.state()).notifications,[]);
+});
+
+test('saved referrals include public progress without exposing private updates',async t=>{
+  const c=await fixture(t), a=await c('resident'), b=await c('neighbor'), head=await c('president'), official=await c('official');
+  const {pid:id}=await a('post',{...draft,kind:'Issue'});
+  await b('save',{id,save:true});
+  const {pid}=await head('escalate',{id,...report});
+  await official('progress',{id:pid,...proof});
+  const updates=(await b.state()).notifications;
+  assert.ok(updates.some(n=>n.pid===pid && n.action==='Completion submitted'));
+  assert.ok(updates.some(n=>n.pid===id && n.action.startsWith('Escalated')));
+  assert.ok((await official.state()).notifications.every(n=>n.pid!==id));
+});
+
+test('private discussions, bookmarks, one changeable vote per user, and president decision',async t=>{
+  const c=await fixture(t), a=await c('resident'), b=await c('neighbor'), head=await c('president');
+  const {pid:id}=await a('post',draft);
+  await a('comment',{id,body:'Add a tree guard too.'});
+  await a('save',{id,save:true});
+  assert.equal((await a.post(id)).saved,1);
+  assert.equal((await b.post(id)).saved,0);
+  assert.equal((await b.post(id)).comments.length,1);
+  await a('approve',{id,...decision},403);
+  await head('approve',{id,...decision},400);
+  await head('vote',{id,value:1});
+  await head('approve',{id,...decision},400);
+  await head('vote',{id,value:0});
+  await a('vote',{id,value:1});
+  await a('vote',{id,value:1});
+  assert.equal((await b.post(id)).up,1);
+  await b('vote',{id,value:-1});
+  await head('approve',{id,...decision},400);
+  await b('vote',{id,value:1});
+  assert.equal((await a.post(id)).down,0);
+  await b('vote',{id,value:0});
+  await head('approve',{id,...decision});
+  await a('vote',{id,value:-1},400);
+  const project=await b.post(id);
+  assert.equal(project.status,'Approved');
+  assert.equal(project.budget,550);
+  assert.equal(project.history.length,2);
+});
+
+test('completion requires evidence and resident confirmation and may be disputed later',async t=>{
+  const c=await fixture(t), a=await c('resident'), head=await c('president');
+  const id=6;
+  await head('progress',{id,progress:50,note:'Late update'},400);
+  await head('progress',{id,progress:100,note:'Done'},400);
+  await head('progress',{id,...proof});
+  await head('verify',{id,note:'Checked'},403);
+  await a('verify',{id,note:'Confirmed in person'});
+  assert.equal((await head.post(id)).status,'Verified');
+  await a('dispute',{id,note:'One lamp stopped working.'});
+  await head('note',{id,note:'We are checking the wiring.'});
+  const p=await a.post(id);
+  assert.equal(p.status,'In progress');
+  assert.ok(p.history.some(h=>h.action==='Verified by resident'));
+  assert.equal(p.history[0].action,'Record note added');
+});
+
+test('a referral publishes only reviewed fields and records official updates plus resident verification',async t=>{
+  const c=await fixture(t), a=await c('resident'),h=await c('president'),o=await c('official'),visitor=await c();
+  const {pid:id}=await a('post',{...draft,kind:'Issue',image:photo});
+  await a('request',{id,note:'Private escalation note'});
+  await a('comment',{id,body:'Private discussion'});
+  await a('escalate',{id,...report},403);
+  await h('escalate',{id,...report,confirm:false},400);
+  const {pid}=await h('escalate',{id,...report});
+  await h('escalate',{id,...report},403);
+  const p=await visitor.post(pid);
+  assert.equal(p.title,report.title);
+  assert.equal(p.image,null);
+  assert.ok(!JSON.stringify(await visitor.state()).includes('Private'));
+  assert.equal(await visitor.post(id),undefined);
+  assert.equal((await a.post(id)).publicId,pid);
+  await visitor('comment',{id:pid,body:'Hello'},401);
+  await h('progress',{id:pid,...proof},403);
+  await o('progress',{id:pid,...proof,image:photo});
+  await a('verify',{id:pid,note:'Supply restored.'});
+  const pub=await visitor.post(pid);
+  assert.equal(pub.status,'Verified');
+  assert.equal(pub.records.length,1);
+  assert.equal(pub.records[0].verification.actor,'Reporting society resident');
+  assert.equal((await a.post(id)).records.length,0);
+  assert.equal((await a.post(pid)).records[0].event,pub.records[0].event);
+  assert.ok(!JSON.stringify(pub).includes('Aarav'));
+  assert.ok((await visitor.file(pub.history[1].image)).byteLength>0);
+  assert.equal((await a.post(id)).history[0].action,'Verified by resident');
+});
+
+test('private society isolation, invitation rotation, login, photo access and demo separation',async t=>{
+  const c=await fixture(t), h=await c(), r=await c(), other=await c(), outsider=await c(), demo=await c('official'), officer=await c();
+  await h('register',register('Alice'));
+  await other('register',register('Tom'));
+  const first=(await h.state()).society.invite;
+  await h('rotate',{});
+  await r('register',register('Dev',{mode:'join',invite:first}),400);
+  const invite=(await h.state()).society.invite;
+  await r('register',register('Dev',{mode:'join',invite}));
+  assert.equal((await r.state()).society.invite,undefined);
+  assert.equal((await h.state()).society.members,2);
+  const {pid:id}=await r('post',{...draft,image:photo});
+  const p=await h.post(id);
+  assert.ok((await h.file(p.image)).byteLength>0);
+  await other.file(p.image,404);
+  await outsider.file(p.image,404);
+  assert.equal(await other.post(id),undefined);
+  await other('vote',{id,value:1},404);
+  await outsider('register',register('Ben',{mode:'official',invite:'invalid'}),403);
+  await officer('register',register('Chris',{mode:'official',invite:'pilot-officer-code'}));
+  const {pid}=await h('escalate',{id,...report});
+  await demo('progress',{id:pid,...proof},403);
+  await officer('progress',{id:pid,...proof});
+  await other('verify',{id:pid,note:'Not in this society'},403);
+  await r('logout',{});
+  assert.equal(await r.post(id),undefined);
+  await r('login',register('Dev'));
+  assert.equal((await r.post(id)).title,draft.title);
+  await r('verify',{id:pid,note:'Work checked.'});
+  await demo('register',{mode:'create',society:'Avengers',city:'Wakhanda'},400);
+  await outsider('register',{mode:'create',society:'Avengers',city:'Wakhanda'},400);
+  const created=await other('register',{mode:'create',society:'Avengers',city:'Wakhanda'});
+  assert.equal(created.user.role,'President');
+  assert.equal((await other.state()).society.name,'Avengers');
+});
+
+test('urgent review, decline reasons, reconsideration and permission records',async t=>{
+  const c=await fixture(t), r=await c('resident'), h=await c('president');
+  const {pid:id}=await r('post',{...draft,kind:'Issue',urgent:true});
+  await h('approve',{id,...decision});
+  assert.equal((await r.post(id)).status,'Approved');
+  const {pid}=await r('post',{...draft,kind:'Permission'});
+  await h('reject',{id:pid,note:''},400);
+  await h('reject',{id:pid,note:'Another event is booked.'});
+  await r('reopen',{id:pid,note:'We can use the next day.'});
+  await r('vote',{id:pid,value:1});
+  await h('approve',{id:pid,...decision});
+  assert.equal((await r.post(pid)).status,'Granted');
+  assert.equal((await r.post(pid)).history.length,4);
+});
+test('pre-existing and new completion records survive disputes, repeated work and restarts',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'lokavaaz-records-'));
+  const file=join(dir,'test.sqlite');
+  const c=await fixture(t,file);
+  const resident=await c('resident'),head=await c('president'),guest=await c();
+  const old=(await resident.post(10)).records;
+  assert.equal(old.length,1);
+  assert.equal(old[0].status,'Verified');
+  assert.equal(old[0].budget,3200);
+  assert.equal(old[0].cost,null);
+  const id=6;
+  await head('progress',{id,progress:88,note:'Inspection pending.'});
+  assert.deepEqual((await resident.post(id)).records,[]);
+  await head('progress',{id,...proof,cost:-2},400);
+  assert.deepEqual((await resident.post(id)).records,[]);
+  await head('progress',{id,...proof,cost:130000,image:photo});
+  const first=(await resident.post(id)).records[0];
+  assert.equal(first.status,'Awaiting verification');
+  assert.equal(first.cost,130000);
+  assert.ok(first.completion.image);
+  await resident('verify',{id,note:'All lights are on.'});
+  await resident('dispute',{id,note:'Two lights have failed.'});
+  await head('progress',{id,...proof,cost:0});
+  await resident('verify',{id,note:'New fittings checked.'});
+  assert.equal(await guest.post(id),undefined);
+  const records=(await resident.post(id)).records;
+  assert.deepEqual(records.map(r=>r.status),['Verified','Reopened']);
+  assert.equal(records[1].verification.note,'All lights are on.');
+  assert.equal(records[1].reopened.note,'Two lights have failed.');
+  assert.equal(records[1].event,first.event);
+  assert.equal(records[0].cost,0);
+  await c.stop();
+  const restarted=await fixture(t,file);
+  const again=await restarted('resident');
+  assert.deepEqual((await again.post(10)).records,old);
+  assert.deepEqual((await again.post(id)).records,records);
+  await restarted.stop();
+  rmSync(dir,{recursive:true,force:true});
+});
+
+test('feed shows the original post, photo and participation without a separate reader',async t=>{
+  const c=await fixture(t), resident=await c('resident'), neighbor=await c('neighbor'), guest=await c();
+  const {user,society,posts}=await resident.state();
+  const layout=feedLayout({page:'feed',title:'Community feed',user,society,tabs:'',projects:[],records:[],q:''});
+  assert.match(layout,/id="feedCards"/);
+  assert.doesNotMatch(layout,/id="conversation"|class="inbox"/);
+  for(const key of ['photo','Issue','Proposal'])assert.ok(layout.includes(`data-action="new:${key}"`));
+  assert.match(feedControls('feed','Issue','Newest'),/data-action="kind:Issue" aria-pressed="true"/);
+  for(const [id,name] of [[1,'park'],[2,'water'],[11,'road']]){
+    const p=posts.find(r=>r.id===id);
+    const view=feedPost(p,{user,work:p.publicId?posts.find(r=>r.id===p.publicId):p});
+    assert.ok(view.includes(`/photos/${name}.jpg`));
+    assert.ok(view.includes(p.title)&&view.includes(p.body));
+  }
+  const body='Water near the <gate> & stairs. Please check the pipe.';
+  const {pid:id}=await resident('post',{...draft,kind:'Issue',body,image:photo});
+  const p=await neighbor.post(id);
+  const card=feedPost(p,{user});
+  assert.match(card,/&lt;gate&gt; &amp; stairs/);
+  assert.ok(card.includes(`/file/${p.image}`));
+  assert.ok(card.includes(`data-action="vote:${id}:1"`));
+  assert.ok(card.includes(`data-action="comment:${id}"`));
+  assert.equal(await guest.post(id),undefined);
+  await guest.file(p.image,404);
+  await neighbor('vote',{id,value:-1});
+  await neighbor('vote',{id,value:1});
+  await neighbor('save',{id,save:true});
+  await neighbor('comment',{id,body:'I can help.'});
+  await resident('comment',{id,body:'Thank you!'});
+  const state=await neighbor.state();
+  const updated=state.posts.find(r=>r.id===id);
+  const view=feedPost(updated,{user:state.user,expanded:true,draft:'<my draft>'});
+  assert.match(view,/1 support/);
+  assert.match(view,/0 oppose/);
+  assert.match(view,/2 comments|Hide comments/);
+  assert.match(view,/I can help\./);
+  assert.match(view,/Thank you!/);
+  assert.ok(view.includes(`id="comment-${id}"`));
+  assert.match(view,/&lt;my draft&gt;/);
+  assert.ok(view.includes(`data-action="save:${id}" title="Remove saved update tracking"`));
+  assert.ok(view.includes(`data-action="vote:${id}:1" aria-pressed="true"`));
+  assert.doesNotMatch(feedPost(posts.find(r=>r.id===3),{user}),/data-action="vote:/);
+  assert.match(feedPost(posts.find(r=>r.id===10),{user}),/data-action="record:/);
+});
+
+test('all feed scripts, styles and sample images are available from the local server',async t=>{
+  const c=await fixture(t);
+  for(const file of ['app.js','ui.mjs','feed.mjs','style.css','feed.css']){
+    const res=await c.asset('/'+file);
+    assert.equal(res.status,200);
+    assert.ok(res.headers.get('content-type').startsWith(file.endsWith('.css')?'text/css':'text/javascript'));
+    assert.ok((await res.text()).length>1000);
+  }
+  const html=await (await c.asset('/')).text();
+  assert.match(html,/href="\/feed.css"/);
+  for(const name of ['park','road','water','faces']){
+    const res=await c.asset(`/photos/${name}.jpg`);
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get('content-type'),'image/jpeg');
+    const bytes=Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.readUInt16BE(0),0xffd8);
+    assert.equal(bytes.readUInt16BE(bytes.length-2),0xffd9);
+  }
+});
+
+test('local reports separate sessions from registrations and exclude secrets',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'lokavaaz-viewer-'));
+  const file=join(dir,'test.sqlite');
+  const c=await fixture(t,file);
+  try{
+    const a=await c(), b=await c('resident');
+    assert.equal(readReport(2,file).length,0);
+    assert.equal(readReport(3,file).length,129);
+    assert.equal(readReport(1,file)[0].Account,'Demo');
+    await a('register',register('Maya'));
+    const invite=(await a.state()).society.invite;
+    const users=browse('users',file);
+    assert.equal(users.rows[0].Name,'Maya');
+    assert.equal(users.rows[0].Account,'Registered');
+    assert.equal(users.list.length,10);
+    for(const {name} of users.list){
+      const table=browse(name,file);
+      assert.ok(table.columns.length);
+      assert.doesNotMatch(table.columns.join(' '),/token|password|hash|salt|invite|secret|content/i);
+      assert.ok(!JSON.stringify(table).includes(invite));
+    }
+    assert.throws(()=>browse('users; DELETE FROM users',file),/Unknown table/);
+    assert.equal(browse('sessions',file).rows.length,2);
+    const sessions=readReport(1,file);
+    assert.equal(sessions.length,2);
+    const account=readReport(2,file)[0];
+    assert.equal(account.Name,'Maya');
+    assert.equal(account.Email,'Maya@example.test'.toLowerCase());
+    assert.equal(account['Valid sessions'],1);
+    assert.equal(readReport(1,file,Date.now()+8*86400000).length,0);
+    for(let i=1;i<=7;i++){
+      const rows=readReport(i,file);
+      assert.ok(rows.length>0);
+      for(const row of rows){
+        assert.doesNotMatch(Object.keys(row).join(' '),/token|password|hash|salt|invite|secret/i);
+        assert.ok(!Object.values(row).includes(invite));
+      }
+    }
+    await a('logout',{});
+    assert.equal(readReport(2,file)[0]['Valid sessions'],0);
+    assert.equal(readReport(1,file).length,1);
+    await b('logout',{});
+    assert.deepEqual(readReport(1,file),[]);
+    assert.throws(()=>readReport(8,file),/Choose/);
+    assert.equal((await c.asset('/view-database.mjs')).status,404);
+  }finally{
+    await c.stop();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});

@@ -1,0 +1,10 @@
+{
+  "name": "lokavaaz-community",
+  "version": "1.2.0",
+  "type": "module",
+  "private": true,
+  "description": "Private neighbourhood decisions and a public civic desk",
+  "engines": {"node": ">=24"},
+  "scripts": {"start": "node --env-file-if-exists=.env server.mjs", "test": "node --test test.mjs"},
+  "dependencies": {"pg": "^8.16.3"}
+}
