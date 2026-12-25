@@ -10,8 +10,8 @@ export function seed(run) {
   }
   function entry(id,who,kind,topic,title,body,minutes,up,down,status='Open',progress=0,budget=null,due=null,image=null) {
     const stamp=ago(minutes);
-    run(`INSERT INTO posts(id,sid,author,kind,topic,title,body,status,created,updated,due,budget,progress,image,demo,location)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,id,who?1:null,who,kind,topic,title,body,status,stamp,stamp,due,budget,progress,image,who?'':'Bengaluru · Ward 18');
+    run(`INSERT INTO posts(id,sid,author,kind,topic,title,body,status,created,updated,due,budget,progress,image,demo,location,public_city)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,id,who?1:null,who,kind,topic,title,body,status,stamp,stamp,due,budget,progress,image,who?'':'Bengaluru · Ward 18',who?'':'Bengaluru');
     for (let i=0;i<up+down;i++) run('INSERT INTO votes VALUES(?,?,?)',id,i+5,i<up?1:-1);
     run('INSERT INTO history(pid,actor,action,note,stamp,image) VALUES(?,?,?,?,?,?)',id,who?names[who-1]:'Society representative',who?kind+' posted':'Submitted to '+topic,body,stamp,image);
   }

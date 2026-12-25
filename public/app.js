@@ -1,4 +1,4 @@
-import {icon,avatar,esc,money,stamp,ago,ref,typeIcons,kindClass,postPhoto,pic,btn,ib,empty,roleBadge,bar} from './ui.mjs';
+import {textSizes,normalizeTextSize,textSizeChoices,icon,avatar,esc,money,stamp,ago,ref,typeIcons,kindClass,postPhoto,pic,btn,ib,empty,roleBadge,bar} from './ui.mjs';
 import {feedLayout,feedPost,feedControls} from './feed.mjs';
 import {areaUpdates,areaView,normalizeArea} from './area.mjs';
 
@@ -44,7 +44,7 @@ for (const setting of ['size','visited']) {
   const oldValue=localStorage.getItem('chapter-'+setting);
   if(oldValue!==null && localStorage.getItem('lokavaaz-'+setting)===null) localStorage.setItem('lokavaaz-'+setting,oldValue);
 }
-let current=null, reading=false, large=localStorage.getItem('lokavaaz-size')==='large', selectedType='', sortMode='Newest';
+let current=null, reading=false, textSize=normalizeTextSize(localStorage.getItem('lokavaaz-size')), selectedType='', sortMode='Newest';
 let drafts=new Map();
 let areaDays=7, areaFilter='all';
 let cityFilter='';
@@ -62,7 +62,7 @@ function editArea(){
     '<p>Signed-in accounts remember this choice across devices. Visitors remember it on this device.</p>',
     'Save area'));
 }
-document.documentElement.classList.toggle('largeText',large);
+applyTextSize();
 const titles={feed:'Colony feed',communities:'Your colony',projects:'Projects',records:'Records',saved:'Saved posts',review:'Review queue',public:'City board',publicRecords:'City records',area:'What’s new in your area',funds:'Community funds'};
 function cityChoices(){
   const cities=new Map();
@@ -150,7 +150,7 @@ function more(){
     ${society?item('society','building',esc(society.name))+item('go:funds','report','Community funds')+(president()?item('go:review','medal','Waiting for approval'):'')+
       item('go:saved','saved','Saved posts')+item('history','clock','Colony timeline')+item('report','report','Term report')+
       item(publicSpace()?'go:feed':'go:public',publicSpace()?'home':'public',publicSpace()?'My colony':'City board') : ''}
-    ${item('size','text',large?'Use standard text':'Use larger text')}${item('account','users',user?.demo?'Switch demo role':'Account and sign in')}</div>`);
+    ${item('size','text','Text size: '+textSizeLabel())}${item('account','users',user?.demo?'Switch demo role':'Account and sign in')}</div>`);
 }
 function signInGate(){
   shell.classList.remove('social','reading');
@@ -225,7 +225,7 @@ function render(){
     ${btn(society?'go:feed':'go:public','<img src="/mark.svg" width="38" height="38" alt=""> <span>Lokavaaz</span>','brand','aria-label="Lokavaaz home"')}
     ${btn(!society?'go:communities':publicSpace()?'more':'society',`<span>${esc(publicSpace()?'City board':society?.name||'Your colony')}<small>${sub}</small></span>`+icon('down',17),'location')}
     <div class="topright">
-      ${btn('size','<b>Aa</b> <span>Text size</span>','size','aria-label="Larger text" aria-pressed="'+large+'"')}
+      <div class="textSizeControl">${btn('size','<b>Aa</b> <span>Text size</span>','size','aria-controls="textSizeChoices" aria-expanded="false" aria-label="Text size: '+textSizeLabel()+'"')}<div id="textSizeChoices" class="textSizeChoices" role="group" aria-label="Text size" hidden>${textSizeChoices(textSize)}</div></div>
       ${btn('alerts',icon('bell',21)+(unread?`<span class="alertCount" aria-hidden="true">${unread>99?'99+':unread}</span>`:''),'icon alertButton',`aria-label="${unread} unread saved post updates" title="Saved post updates"`)}
       ${btn('account',avatar(user,40)+`<span>${esc(user?.name||'Sign in')}<small>${user?.role||'Public visitor'}</small></span>`+icon('down',16),'profile','aria-label="Account and demo roles"')}
     </div></header>`;
@@ -566,7 +566,7 @@ function account(){
    ${user?btn('logout','Sign out','link'):''}`);
 }
 function auth(mode){
-  if(mode==='create'&&!user){
+  if(mode==='create'&&(!user||user.demo)){
     show('Add community',`<p>Sign in first to add a community.</p>
       <div class="actions">${btn('auth:login','Sign in','primary')}${btn('close','Cancel','secondary')}</div>`);
     return;
@@ -574,7 +574,7 @@ function auth(mode){
   const label={create:'Add community',login:'Sign in',join:'Join society',official:'Officer registration'}[mode];
   const req='required maxlength="60"';
   const needAccount=mode!=='create';
-  show(label,`${mode==='login'?`<div class="googleWrap">${googleButton()}<div class="authDivider"><span>or use email</span></div></div>`:''}`+form(mode==='login'?'login':'register',`
+  show(label,`${mode==='login'?`<div class="googleWrap">${googleButton()}<div class="authDivider"><span>or use email</span></div></div>`:''}`+form(mode==='create'?'createCommunity':mode==='login'?'login':'register',`
     <input type="hidden" name="mode" value="${mode}">
     ${mode==='create'?`<p>Create a community${needAccount?' and its first president account':''}.</p>`+input('society','Community name','text','',req)+input('city','City','text','',req):''}
     ${mode==='join'||mode==='official'?input('invite',mode==='join'?'Society invitation code':'Officer registration key','password','','required'):''}
@@ -681,13 +681,32 @@ function openRecord(event){
   if(archive()&&entries().some(i=>i.key===key))choose(key);
   else go(publicSpace()?'publicRecords':'records',key);
 }
+function textSizeLabel(){return textSizes.find(s=>s.id===textSize).label;}
+function applyTextSize(){
+  document.documentElement.dataset.textSize=textSize;
+  const level=textSizes.find(s=>s.id===textSize);
+  document.documentElement.classList.toggle('largeText',level.percent>100);
+}
+function closeTextSize(returnFocus=false){
+  const panel=$('#textSizeChoices'),button=$('.size');
+  if(!panel||panel.hidden)return;
+  panel.hidden=true;button?.setAttribute('aria-expanded','false');
+  if(returnFocus)button?.focus();
+}
 function size(){
-  large=!large;
-  document.documentElement.classList.toggle('largeText',large);
-  localStorage.setItem('lokavaaz-size',large?'large':'standard');
-  modal.close();
-  $('.size').setAttribute('aria-pressed',String(large));
-  notify(large?'Larger text on':'Standard text on');
+  const panel=$('#textSizeChoices'),button=$('.size');
+  if(!panel)return;
+  if(!panel.hidden){closeTextSize();return;}
+  if(modal.open)modal.close();
+  panel.hidden=false;button?.setAttribute('aria-expanded','true');
+}
+function setTextSize(value){
+  if(!textSizes.some(s=>s.id===value))return;
+  textSize=value;
+  applyTextSize();
+  localStorage.setItem('lokavaaz-size',textSize);
+  $('.size')?.setAttribute('aria-label','Text size: '+textSizeLabel());
+  document.querySelectorAll('.textSizeOption').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.action==='textSize:'+textSize)));
 }
 
 function previewPhoto(input){
@@ -739,7 +758,7 @@ async function sign(action,body){
   await load();
   go(society?'feed':'public');
   if(action==='logout')showIntro();
-  if(action==='register' && president())info();
+  if((action==='register'||action==='createCommunity') && president())info();
 }
 function fail(error){
   const el=(modal.open&&modal.querySelector('.error'))||shell.querySelector('.authCard .error');
@@ -779,7 +798,7 @@ document.addEventListener('submit',async e=>{
       else localStorage.setItem('lokavaaz-area',JSON.stringify(body));
       areaFilter='all';modal.close();refresh();notify('Area saved');return;
     }
-    if(['login','register'].includes(action)){drafts.clear();await sign(action,body);return;}
+    if(['login','register','createCommunity'].includes(action)){drafts.clear();await sign(action,body);return;}
     if(body.image)body.image=await picture(body.image);
     if(body.confirm)body.confirm=true;
     if(body.progress!=null)body.progress=Number(body.progress);
@@ -805,6 +824,7 @@ document.addEventListener('submit',async e=>{
   }catch(err){fail(err);}finally{busy=false;if(submit)submit.disabled=false;}
 });
 document.addEventListener('click',async e=>{
+  if(!e.target.closest('.textSizeControl'))closeTextSize();
   const t=e.target.closest('[data-action]');
   if(!t||busy)return;
   const [action,key,x]=t.dataset.action.split(':');
@@ -828,6 +848,7 @@ document.addEventListener('click',async e=>{
       case 'filter':filtersDialog();break;
       case 'clear':selectedType='';sortMode='Newest';q='';render();remember();break;
       case 'size':size();break;
+      case 'textSize':setTextSize(key);break;
       case 'new':compose(key);break;
       case 'fundNew':fundNew();break;
       case 'fundOpen':fundOpen(id);break;
@@ -921,6 +942,7 @@ document.addEventListener('change',e=>{
   if(['from','to'].includes(e.target.name))reportList();
 });
 document.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && $('#textSizeChoices') && !$('#textSizeChoices').hidden){e.preventDefault();closeTextSize(true);return;}
   if(modal.open)return;
   if(e.target.name==='body'&&e.target.form?.dataset.form==='comment'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!compact.matches){e.preventDefault();e.target.form.requestSubmit();return;}
   if(e.key==='/'&&$('#query')&&!e.target.matches('input,textarea,select')&&!(compact.matches&&reading)){e.preventDefault();if(social())$('.feedSearch').hidden=false;$('#query').focus();}

@@ -1,4 +1,5 @@
 import {readReport,browse} from './view-database.mjs';
+import {textSizes,normalizeTextSize,textSizeChoices} from './public/ui.mjs';
 import {feedPost,feedLayout,feedControls} from './public/feed.mjs';
 import {areaUpdates,areaView,normalizeArea} from './public/area.mjs';
 import test from 'node:test';
@@ -252,9 +253,16 @@ test('private society isolation, invitation rotation, login, photo access and de
   await r('login',register('Dev'));
   assert.equal((await r.post(id)).title,draft.title);
   await r('verify',{id:pid,note:'Work checked.'});
-  await demo('register',{mode:'create',society:'Avengers',city:'Wakhanda'},400);
-  await outsider('register',{mode:'create',society:'Avengers',city:'Wakhanda'},400);
-  const created=await other('register',{mode:'create',society:'Avengers',city:'Wakhanda'});
+  const noEmail={society:'Avengers',city:'Wakhanda'};
+  const demoError=await demo('createCommunity',noEmail,403);
+  assert.match(demoError.error,/Sign in with your own account/);
+  const guestError=await outsider('createCommunity',noEmail,401);
+  assert.match(guestError.error,/Sign in again/);
+  await demo('register',{mode:'create',...noEmail},403);
+  await outsider('register',{mode:'create',...noEmail},401);
+  const originalUser=(await other.state()).user.id;
+  const created=await other('createCommunity',noEmail);
+  assert.equal(created.user.id,originalUser);
   assert.equal(created.user.role,'President');
   assert.equal((await other.state()).society.name,'Avengers');
 });
@@ -319,7 +327,8 @@ test('feed shows the original post, photo and participation without a separate r
   const layout=feedLayout({page:'feed',title:'Community feed',user,society,tabs:'',projects:[],records:[],q:''});
   assert.match(layout,/id="feedCards"/);
   assert.doesNotMatch(layout,/id="conversation"|class="inbox"/);
-  for(const key of ['photo','Issue','Proposal'])assert.ok(layout.includes(`data-action="new:${key}"`));
+  for(const key of ['Issue','Proposal','Is it just me?'])assert.ok(layout.includes(`data-action="new:${key}"`));
+  assert.match(layout,/data-action="fundNew"/);
   assert.match(feedControls('feed','Issue','Newest'),/data-action="kind:Issue" aria-pressed="true"/);
   for(const [id,name] of [[1,'park'],[2,'water'],[11,'road']]){
     const p=posts.find(r=>r.id===id);
@@ -356,6 +365,21 @@ test('feed shows the original post, photo and participation without a separate r
   assert.ok(view.includes(`data-action="vote:${id}:1" aria-pressed="true"`));
   assert.doesNotMatch(feedPost(posts.find(r=>r.id===3),{user}),/data-action="vote:/);
   assert.match(feedPost(posts.find(r=>r.id===10),{user}),/data-action="record:/);
+});
+
+test('text size offers five ordered choices with a single selected value',()=>{
+  assert.deepEqual(textSizes.map(x=>x.percent),[90,100,110,120,135]);
+  assert.equal(normalizeTextSize(null),'standard');
+  assert.equal(normalizeTextSize('large'),'large');
+  assert.equal(normalizeTextSize('invalid'),'standard');
+  for(const size of textSizes){
+    const html=textSizeChoices(size.id);
+    assert.equal((html.match(/aria-pressed="true"/g)||[]).length,1);
+    assert.equal((html.match(/aria-pressed="false"/g)||[]).length,4);
+    assert.equal((html.match(/class="textSizeDot"/g)||[]).length,5);
+    assert.match(html,/aria-label="Extra large text \(135%\)"/);
+    assert.match(html,new RegExp('data-action="textSize:'+size.id+'" aria-pressed="true"'));
+  }
 });
 
 test('all feed scripts, styles and sample images are available from the local server',async t=>{

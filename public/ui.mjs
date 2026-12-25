@@ -81,4 +81,19 @@ function empty(heading,text) { return `<div class="card empty">${icon('feed',29)
 const roleBadge=role=>role==='President'?'<span class="roleTag">President</span>':'';
 function bar(n){return `<div class="progress"><i style="width:${n}%"></i></div>`;}
 
-export {icon,avatar,esc,money,stamp,ago,ref,typeIcons,kindClass,postPhoto,pic,btn,ib,empty,roleBadge,bar};
+const textSizes = Object.freeze([
+  {id:'small',label:'Small',percent:90},
+  {id:'standard',label:'Standard',percent:100},
+  {id:'comfortable',label:'Comfortable',percent:110},
+  {id:'large',label:'Large',percent:120},
+  {id:'extra-large',label:'Extra large',percent:135}
+]);
+function normalizeTextSize(value){return textSizes.some(s=>s.id===value)?value:'standard';}
+function textSizeChoices(value){
+  const active=normalizeTextSize(value);
+  return textSizes.map(s=>btn('textSize:'+s.id,
+    '<span class="textSizeDot" aria-hidden="true"></span>',
+    'textSizeOption','aria-pressed="'+(s.id===active)+'" aria-label="'+s.label+' text ('+s.percent+'%)" title="'+s.label+' text ('+s.percent+'%)"')).join('');
+}
+
+export {textSizes,normalizeTextSize,textSizeChoices,icon,avatar,esc,money,stamp,ago,ref,typeIcons,kindClass,postPhoto,pic,btn,ib,empty,roleBadge,bar};

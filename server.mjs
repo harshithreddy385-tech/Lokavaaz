@@ -214,7 +214,9 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       return (await member(id));
     }
     if (action === 'logout') return null;
-    if (action === 'register' && b.mode === 'create' && u && !u.demo && b.email == null) {
+    if (action === 'createCommunity' || (action === 'register' && b.mode === 'create' && (b.email == null || String(b.email).trim() === ''))) {
+      check(u, 'Your session has expired. Sign in again to add a community.', 401);
+      check(!u.demo, 'Sign in with your own account to add a community.', 403);
       const sid = (await run('INSERT INTO societies(name,city,invite) VALUES(?,?,?)',field(b.society,'Society name',80,2),field(b.city,'City',60,2),code())).lastInsertRowid;
       await run('UPDATE users SET sid=?, role=? WHERE id=?', sid, 'President', u.id);
       return (await member(u.id));
@@ -566,7 +568,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       try { b=JSON.parse(Buffer.concat(chunks).toString()); } catch { check(false,'Invalid JSON.'); }
       check(b && typeof b==='object','Invalid request.');
       const action=url.slice(5);
-      if (['register','login','logout','demo'].includes(action)) {
+      if (['register','login','logout','demo','createCommunity'].includes(action)) {
         const user = (await transact(async()=>(await account(action,b,u))));
         const sid = token(), ttl = 60*60*24*7;
         (await run('DELETE FROM sessions WHERE token=? OR expires<=?',key,Date.now()));

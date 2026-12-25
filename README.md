@@ -43,7 +43,7 @@ The viewer opens `data/lokavaaz.sqlite` read-only without starting a server or e
 - **Projects** lists approved work, referrals and work awaiting verification. Verified projects leave this list. Reopened work comes back.
 - **[Records](http://127.0.0.1:4173/#records)** lists every time work was reported complete. Search by title, record number, topic or date. Use the filter button to find verified work, pending checks or reopened repairs. Open a record for its evidence, final cost if supplied, original post, history and print or PDF options.
 - **More** contains saved posts, the timeline, term report, government desk and account controls. Presidents can also select **Waiting for approval**.
-- **Aa** switches between standard and larger text. Lokavaaz remembers the choice on this device.
+- **Aa** opens a small row of five progressively larger dots (90%, 100%, 110%, 120%, 135%). Lokavaaz applies the chosen size immediately and remembers it on this device.
 
 ## Start with an empty community
 
