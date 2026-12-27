@@ -2,7 +2,7 @@
 export function seed(run) {
   const ago = mins => new Date(Date.now()-mins*60000).toISOString();
   const day = days => ago(-days*1440).slice(0,10);
-  run("INSERT INTO societies VALUES(1,'Greenview Residency','Bengaluru',NULL,1)");
+  run("INSERT INTO societies(id,name,city,invite,demo) VALUES(1,'Greenview Residency','Bengaluru',NULL,1)");
   const names = ['Aarav Mehta','Meera Iyer','Kiran Das','Ananya Rao','Rohan Kapoor','Zoya Shah','Dev Nair','Isha Sen','Nikhil Rao'];
   for (let id=1;id<=129;id++) {
     const role=id===2?'President':id===3?'Official':'Resident';

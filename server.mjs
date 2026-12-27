@@ -140,6 +140,9 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       if (!(await many('PRAGMA table_info(posts)')).some(c=>c.name==='public_city')) {
         await store.exec("ALTER TABLE posts ADD COLUMN public_city TEXT NOT NULL DEFAULT ''");
       }
+      const societyColumns = new Set((await many('PRAGMA table_info(societies)')).map(c=>c.name));
+      if (!societyColumns.has('address')) await store.exec('ALTER TABLE societies ADD COLUMN address TEXT');
+      if (!societyColumns.has('postal_code')) await store.exec('ALTER TABLE societies ADD COLUMN postal_code TEXT');
       const userColumns = new Set((await many('PRAGMA table_info(users)')).map(c=>c.name));
       if (!userColumns.has('google_sub')) {
         await store.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
@@ -172,7 +175,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
   async function state(u) {
     const sid = u?.sid ?? -1;
     const uid = u?.id ?? -1;
-    const society = (await one('SELECT id,name,city,demo,(SELECT count(*) FROM users WHERE sid=s.id) AS members FROM societies s WHERE id=?',sid));
+    const society = (await one('SELECT id,name,city,address,postal_code,demo,(SELECT count(*) FROM users WHERE sid=s.id) AS members FROM societies s WHERE id=?',sid));
     if (society && u.role === 'President' && !u.demo) society.invite = (await one('SELECT invite FROM societies WHERE id=?',sid)).invite;
     const posts = (await many(`SELECT p.*, a.name,a.face,a.role,
         (SELECT count(*) FROM votes WHERE pid=p.id AND value=1) AS up,
@@ -208,7 +211,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     const fundMembers = society && u.role==='President' ?
       await many('SELECT id,name FROM users WHERE sid=? ORDER BY name',sid) : [];
     const joinRequest = u && !society && !u.demo && u.role==='Resident' ?
-      await one(`SELECT r.id,r.status,r.requested_at,r.resident_name,r.house_no,s.name,s.city
+      await one(`SELECT r.id,r.status,r.requested_at,r.resident_name,r.house_no,s.name,s.city,s.address,s.postal_code
         FROM community_join_requests r JOIN societies s ON s.id=r.sid
         WHERE r.uid=? ORDER BY r.id DESC LIMIT 1`,uid) : null;
     const joinRequests = society && !u.demo && u.role==='President' ?
@@ -291,6 +294,16 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     }
     return {status};
   }
+  async function createSociety(b) {
+    const name = field(b.society,'Community name',80,2);
+    const address = field(b.address,'Colony address',200,3);
+    const city = field(b.city,'City',60,2);
+    const postalCode = typeof b.postal_code === 'string' ? b.postal_code.trim() : '';
+    check(/^[1-9][0-9]{5}$/.test(postalCode),'Enter a six-digit Indian PIN code.');
+    const result = await run('INSERT INTO societies(name,address,city,postal_code,invite) VALUES(?,?,?,?,?)',
+      name,address,city,postalCode,code());
+    return result.lastInsertRowid;
+  }
   async function account(action, b, u = null) {
     if (action === 'demo') {
       check(!site,'Demo accounts are disabled.',404);
@@ -312,7 +325,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         check(!await one("SELECT id FROM community_join_requests WHERE sid=? AND status='pending'",current.sid),
           'Review your pending join requests before adding a community.',409);
       }
-      const sid = (await run('INSERT INTO societies(name,city,invite) VALUES(?,?,?)',field(b.society,'Society name',80,2),field(b.city,'City',60,2),code())).lastInsertRowid;
+      const sid = await createSociety(b);
       await run('UPDATE users SET sid=?, role=?, resident_name=NULL, house_no=NULL WHERE id=?', sid, 'President', u.id);
       return (await member(u.id));
     }
@@ -329,7 +342,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     check(!(await one('SELECT id FROM users WHERE email=?',email)),'This email is registered. Sign in instead.');
     let sid = null, role;
     if (b.mode === 'create') {
-      sid = (await run('INSERT INTO societies(name,city,invite) VALUES(?,?,?)',field(b.society,'Society name',80,2),field(b.city,'City',60,2),code())).lastInsertRowid;
+      sid = await createSociety(b);
       role = 'President';
     } else if (b.mode === 'join' || b.mode === 'resident') {
       role = 'Resident';

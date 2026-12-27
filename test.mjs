@@ -70,7 +70,28 @@ const decision={note:'Approved at the annual meeting.',budget:'550',due:'2028-04
 const proof={progress:100,note:'The new tree was inspected and watered at the gate.'};
 const report={location:'Ward A',department:'Water supply',title:'Supply issue',body:'Water pressure is low.',confirm:true};
 const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-const register=(name,extra)=>({name,email:name+'@example.test',password:'temporary-demo',mode:'create',city:'Bengaluru',society:'Private '+name,...extra});
+const colonyFields={address:'12th Main Road, Indiranagar',postal_code:'560038'};
+const register=(name,extra)=>({name,email:name+'@example.test',password:'temporary-demo',mode:'create',city:'Bengaluru',society:'Private '+name,...colonyFields,...extra});
+
+test('communities with matching names and cities retain distinct addresses and PIN codes',async t=>{
+  const c=await fixture(t), first=await c(), second=await c(), guest=await c();
+  const location={city:'Bengaluru',society:'Park View',...colonyFields};
+  await first('register',register('First',location));
+  await second('register',register('Second',{mode:'resident'}));
+  await second('createCommunity',{...location,address:'   '},400);
+  for(const postal_code of [undefined,'12345','000000','56003a','5600380']){
+    await second('createCommunity',{...location,postal_code},400);
+  }
+  assert.equal((await second.state()).society,null);
+  await second('createCommunity',{...location,address:'  Church Street  ',postal_code:'560001'});
+  const a=(await first.state()).society,b=(await second.state()).society;
+  assert.notEqual(a.id,b.id);
+  assert.equal(a.address,location.address);
+  assert.equal(a.postal_code,'560038');
+  assert.equal(b.address,'Church Street');
+  assert.equal(b.postal_code,'560001');
+  assert.equal((await guest.state()).society,null);
+});
 
 test('area preferences are private and public referrals carry a searchable city',async t=>{
   const c=await fixture(t), a=await c('resident'), b=await c('neighbor'), head=await c('president'), guest=await c();
@@ -304,7 +325,7 @@ test('public hosting allows guest reading and individual signup without a pilot 
   assert.match(cookie,/; Secure/);
   assert.match(cookie,/HttpOnly/);
   const sid=cookie.split(';')[0];
-  const president=await visit('/api/createCommunity',{society:'Test Colony',city:'Pune'},sid);
+  const president=await visit('/api/createCommunity',{society:'Test Colony',city:'Pune',address:'MG Road, Camp',postal_code:'411001'},sid);
   assert.equal(president.data.user.role,'President');
   const loggedIn=president.headers['set-cookie'][0].split(';')[0];
   assert.equal((await visit('/api/post',draft,loggedIn)).status,200);
@@ -350,7 +371,7 @@ test('private society isolation, invitation rotation, login, photo access and de
   await r('login',register('Dev'));
   assert.equal((await r.post(id)).title,draft.title);
   await r('verify',{id:pid,note:'Work checked.'});
-  const noEmail={society:'Avengers',city:'Wakhanda'};
+  const noEmail={society:'Avengers',city:'Wakhanda',...colonyFields};
   const demoError=await demo('createCommunity',noEmail,403);
   assert.match(demoError.error,/Sign in with your own account/);
   const guestError=await outsider('createCommunity',noEmail,401);
@@ -379,6 +400,8 @@ test('only the target colony president can admit a resident, while City stays pu
   assert.equal(first.user.sid,null);
   assert.equal(first.user.house_no,null);
   assert.equal(first.joinRequest.name,society.name);
+  assert.equal(first.joinRequest.address,society.address);
+  assert.equal(first.joinRequest.postal_code,society.postal_code);
   assert.equal(first.joinRequest.status,'pending');
   for(const client of [guest,resident,other]){
     const state=await client.state();

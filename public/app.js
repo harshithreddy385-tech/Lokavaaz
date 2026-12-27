@@ -218,11 +218,14 @@ function showIntro(){
   play.addEventListener('click',()=>{play.hidden=true;void tryPlay();});
   void tryPlay();
 }
+function colonyAddress(colony){
+  return esc([colony.address,colony.city,colony.postal_code].filter(Boolean).join(', '));
+}
 function colonyWelcome(){
   const request=data.joinRequest;
   const city=btn('go:public',icon('public',20)+' Browse City board','link');
   if(pendingJoin())return `<h1>Request pending</h1>
-    <p><b>${esc(request.name)}</b> · ${esc(request.city)}</p>
+    <p><b>${esc(request.name)}</b><br>${colonyAddress(request)}</p>
     <div class="notice">${icon('clock',21)}<span>${esc(request.resident_name)} · House / flat ${esc(request.house_no)}<br>Sent ${stamp(request.requested_at)}</span></div>
     <p>The community president needs to approve your request before you can see the private colony feed and projects.</p>
     <div class="actions">${city}${btn('cancelJoinRequest:'+request.id,'Cancel request','secondary')}</div>`;
@@ -639,7 +642,10 @@ function auth(mode){
   }
   if(mode==='create'){
     show(label,form('createCommunity',
-      '<p>Create a community.</p>'+input('society','Community name','text','',req)+input('city','City','text','',req),label));
+      input('society','Community name','text','','required minlength="2" maxlength="80"')+
+      input('address','Colony address (street and locality)','text','','required minlength="3" maxlength="200" autocomplete="address-line1" placeholder="e.g. 12th Main Road, Indiranagar"')+
+      '<div class="pair">'+input('city','City','text','','required minlength="2" maxlength="60" autocomplete="address-level2"')+
+      input('postal_code','Postal code (PIN)','text','','required inputmode="numeric" autocomplete="postal-code" pattern="[1-9][0-9]{5}" maxlength="6" placeholder="e.g. 560038" title="Enter a six-digit Indian PIN code"')+'</div>',label));
     return;
   }
   show(label,`${mode==='login'&&data.googleEnabled?`<div class="googleWrap">${googleButton()}<div class="authDivider"><span>or use email</span></div></div>`:''}`+form(mode==='login'?'login':'register',`
@@ -651,7 +657,8 @@ function auth(mode){
     ${mode==='resident'?'<p>This is a public trial. Use a unique password and avoid sensitive personal details. Trial data may be removed.</p>':''}`,label));
 }
 function info(){
-  show(society.name,`<div class="sub">${icon('lock')} Private · ${esc(society.city)} · ${society.members} members</div>
+  show(society.name,`<div class="sub">${icon('lock')} Private · ${society.members} members</div>
+    <p>${colonyAddress(society)}</p>
     <p>Members can post, vote, discuss and request escalation. The president records decisions and can publish a separate summary to the public board.</p>
     ${society.demo?'<div class="notice">This is a shared demo. Create a society for a separate private space.</div>':society.invite?
       `${btn('joinRequests',icon('users')+`Join requests (${data.joinRequests.length})`,'secondary')}
