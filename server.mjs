@@ -1,13 +1,18 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from './database.mjs';
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { promisify } from 'node:util';
 import { networkInterfaces } from 'node:os';
 import { readFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const token = () => randomBytes(24).toString('hex');
+const googleKeys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const googleNonce = seed => createHash('sha256').update(seed).digest('hex');
+const googleCookie = '__Host-lokavaaz_google';
+const nonceCookie = seed => googleCookie+'='+seed+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(seed?3600:0);
 const deriveKey = promisify(scrypt);
 // Preserve existing local hashes. The prefix identifies the settings for new accounts.
 const passwordHash = (password,salt) => deriveKey(password,salt,64,
@@ -58,7 +63,9 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
   const googleClientId = (google.clientId || '').trim();
   const googleClientSecret = (google.clientSecret || '').trim();
   const googleRedirectUri = site ? site.origin+'/auth/google/callback' : (google.redirectUri || '').trim();
-  const googleEnabled = Boolean(googleClientId && googleClientSecret);
+  const googleWebClientId = site ? (google.webClientId || '').trim() : '';
+  const googleRedirectEnabled = Boolean(googleClientId && googleClientSecret);
+  const googleEnabled = Boolean(googleWebClientId || googleRedirectEnabled);
   let store;
   const one = (sql,...args) => store.one(sql,...args);
   const many = (sql,...args) => store.many(sql,...args);
@@ -209,7 +216,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         WHERE sid=? AND status='pending' ORDER BY id`,sid) : [];
     return { user:u ?? null, society:society ?? null, posts, notifications, area, fundraisers, fundMembers,
       joinRequest:joinRequest ?? null, joinRequests,
-      departments, types, topics, officerEnabled:!!officerKey, googleEnabled };
+      departments, types, topics, officerEnabled:!!officerKey, googleEnabled, googleWebClientId };
   }
 
   async function savedUpdates(u,posts) {
@@ -594,7 +601,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         return res.end(req.method === 'HEAD' ? undefined : video);
       }
       if (req.method === 'GET' && url === '/auth/google') {
-        if (!googleEnabled) return redirect(res, '/?authError=google_not_configured');
+        if (!googleRedirectEnabled) return redirect(res, googleWebClientId ? '/' : '/?authError=google_not_configured');
         const oauthState = token();
         const redirectUri = googleRedirectUri || `http://${req.headers.host}/auth/google/callback`;
         const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -609,7 +616,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       }
       if (req.method === 'GET' && url === '/auth/google/callback') {
         const clearState = 'lokavaaz_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0'+secureCookie;
-        if (!googleEnabled) return redirect(res, '/?authError=google_not_configured', clearState);
+        if (!googleRedirectEnabled) return redirect(res, '/?authError=google_not_configured', clearState);
         if (parsedUrl.searchParams.get('error')) return redirect(res, '/?authError=cancelled', clearState);
         const oauthCode = parsedUrl.searchParams.get('code') || '';
         const returnedState = parsedUrl.searchParams.get('state') || '';
@@ -672,7 +679,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       const action=url.slice(5);
       if(site){
         throttle('write:'+client,120,60000);
-        if(action==='login'||action==='register')throttle('auth:'+client,20,60000);
+        if(['login','register','googleLogin'].includes(action))throttle('auth:'+client,20,60000);
         if(action==='register')throttle('registration:'+client,10,600000);
         if(action==='joinCommunity'||action==='createCommunity')throttle('community:'+uid,12,600000);
       }
@@ -695,13 +702,41 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       }
       check(b && typeof b==='object','Invalid request.');
       if(site && action==='login' && typeof b.email==='string')throttle('login:'+b.email.trim().toLowerCase().slice(0,180),12,300000);
-      if (['register','login','logout','demo','createCommunity'].includes(action)) {
-        const user = (await transact(async()=>(await account(action,b,u))));
+      // Bind the signed Google ID token to this browser, even across serverless instances.
+      let googleProfile;
+      if(action==='googleStart'||action==='googleLogin'){
+        check(googleWebClientId && hostHeader===site.host,'Google sign-in is unavailable here.',403);
+        const seed=cookies.match(/(?:^|;\s*)__Host-lokavaaz_google=([a-f0-9]{48})(?:;|$)/)?.[1];
+        if(action==='googleStart'){
+          const value=seed || token();
+          res.setHeader('Set-Cookie',nonceCookie(value));
+          return send(200,{nonce:googleNonce(value)});
+        }
+        check(seed,'Refresh the page and try Google sign-in again.',401);
+        const credential=field(b.credential,'Google credential',8192);
+        let profile;
+        try {
+          ({payload:profile}=await jwtVerify(credential,google.keys || googleKeys,{
+            algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],
+            audience:googleWebClientId,requiredClaims:['sub','exp','iat','nonce'],maxTokenAge:'10m',clockTolerance:10
+          }));
+        }catch{
+          return send(401,{error:'Google could not verify this sign-in. Please try again.'});
+        }
+        check(profile.nonce===googleNonce(seed),'Refresh the page and try Google sign-in again.',401);
+        check(!profile.azp || profile.azp===googleWebClientId,'Unexpected Google client.',401);
+        check(profile.email_verified===true && profile.email && profile.sub,'Please use a verified Google email address.',401);
+        googleProfile=profile;
+      }
+      if (['register','login','logout','demo','createCommunity','googleLogin'].includes(action)) {
+        const user = await transact(()=>googleProfile ? googleUser(googleProfile) : account(action,b,u));
+        if(googleProfile)check(user,'This email already has a Lokavaaz account. Sign in with your original method.',409);
         const sid = token(), ttl = 60*60*24*7;
         (await run('DELETE FROM sessions WHERE token=? OR expires<=?',key,Date.now()));
         if (user) (await run('INSERT INTO sessions VALUES(?,?,?)',sid,user.id,Date.now()+ttl*1000));
         res.setHeader('Set-Cookie',['lokavaaz='+sid+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+(user ? ttl : 0)+secureCookie,
-          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+secureCookie]);
+          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+secureCookie,
+          ...(googleWebClientId && (googleProfile || action==='logout') ? [nonceCookie('')] : [])]);
         return send(200,{user});
       }
       return send(200,(await transact(async()=>{

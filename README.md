@@ -8,6 +8,10 @@ The public trial runs at [lokavaaz.vercel.app](https://lokavaaz.vercel.app/). Ru
 
 Vercel serves `public/` and routes requests to `api/index.mjs` using `vercel.json`. The production database is a separate Neon PostgreSQL database. Keep `DATABASE_URL` in Vercel's production environment. Previews need their own database for API requests. Never commit credentials, local data, or the `.vercel/` directory.
 
+### Google sign-in on Vercel
+
+The Google Cloud web client for the live site uses `https://lokavaaz.vercel.app` as its authorized JavaScript origin. Set only its public identifier as `GOOGLE_WEB_CLIENT_ID` in Vercel Production. Google Identity Services returns a signed ID token to the browser. The server verifies it against Google's public keys and the browser's sign-in nonce before starting a session. The existing local redirect flow and its client secret stay on the development machine.
+
 ## Run on Windows
 
 1. Install Node.js 24 or newer if needed. Extract the entire ZIP. For PostgreSQL, follow [the setup guide](POSTGRES-SETUP.md) first.

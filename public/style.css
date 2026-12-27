@@ -219,6 +219,7 @@ textarea{resize:vertical}
 .buttons{justify-content:flex-end;margin:20px 0 0}
 .error{color:#9e301c;font-size:.96rem}
 .googleWrap{margin:16px 0 8px}
+.googleIdentity{width:100%;min-height:42px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:.9rem}
 .googleBtn{display:inline-flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:48px;padding:10px 16px;border-radius:12px;background:#fffdf8;border:1px solid #d4c8b5;color:var(--indigo);font-weight:600;font-size:1rem;text-decoration:none;cursor:pointer;transition:background .15s,border-color .15s}
 .googleBtn:hover{background:var(--hint);border-color:#b8aa94;color:var(--indigo)}
 .authDivider{display:flex;align-items:center;gap:12px;margin:14px 0 4px;color:var(--muted);font-size:.86rem}

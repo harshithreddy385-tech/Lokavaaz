@@ -174,6 +174,7 @@ function signInGate(){
       ${btn('go:public',icon('public',18)+' Browse City board','link wide')}
     </section>
   </main>`;
+  mountGoogleButton(shell);
 }
 function showIntro(){
   if(introActive)return;
@@ -453,6 +454,7 @@ function show(title,html,large=false){
   modal.innerHTML=`<div class="modalhead"><h3 id="modal-title">${esc(title)}</h3>${ib('close','close','Close')}</div><div class="modalbody">${html}</div>`;
   if(!modal.open)modal.showModal();
   modal.scrollTop=0;
+  mountGoogleButton(modal);
 }
 function reportView(list){
   return `<div class="card panel">
@@ -567,8 +569,47 @@ function compose(source){
 function kindChange(){ $('#urgent').hidden=$('[name=kind]').value!=='Issue'; }
 const googleMark=`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.2 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.2a12 12 0 0 0 0 10.8l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z"/></svg>`;
 function googleButton(){
+  if(data.googleWebClientId) return '<div class="googleIdentity"><span>Loading Google sign-in…</span></div>';
   if(data.googleEnabled) return `<a class="googleBtn" href="/auth/google">${googleMark}Continue with Google</a>`;
   return '';
+}
+let googleReady;
+async function startGoogle(){
+  if(!window.google?.accounts?.id){
+    await new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src='https://accounts.google.com/gsi/client';
+      script.async=true;
+      script.onload=resolve;
+      script.onerror=()=>{script.remove();reject(new Error('Google sign-in could not load.'));};
+      document.head.append(script);
+    });
+  }
+  const {nonce}=await api('googleStart',{});
+  const identity=window.google.accounts.id;
+  identity.initialize({client_id:data.googleWebClientId,nonce,auto_select:false,callback:async response=>{
+    if(busy)return;
+    busy=true;
+    try{await sign('googleLogin',{credential:response.credential});}
+    catch(error){fail(error);}
+    finally{busy=false;}
+  }});
+  return identity;
+}
+async function mountGoogleButton(root){
+  const slot=root.querySelector('.googleIdentity');
+  if(!slot)return;
+  try{
+    const identity=await (googleReady??=startGoogle());
+    if(!slot.isConnected)return;
+    slot.replaceChildren();
+    identity.renderButton(slot,{type:'standard',size:'large',theme:'outline',shape:'rectangular',
+      text:'continue_with',width:Math.max(200,Math.min(400,Math.floor(slot.clientWidth)))});
+  }catch{
+    googleReady=undefined;
+    slot.innerHTML='<button type="button" class="link">Retry Google sign-in</button>';
+    slot.querySelector('button').onclick=()=>mountGoogleButton(root);
+  }
 }
 function account(){
   if(!user){go('communities');return;}
@@ -805,6 +846,7 @@ async function picture(file){
 }
 async function sign(action,body){
   await api(action,body);
+  if(action==='logout'||action==='googleLogin')googleReady=undefined;
   discussions.clear(); drafts.clear();
   localStorage.setItem('lokavaaz-visited','yes');
   await load();

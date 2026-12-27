@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {request} from 'node:http';
+import {generateKeyPair, SignJWT} from 'jose';
 import {createApp} from './server.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -225,10 +226,10 @@ test('a referral publishes only reviewed fields and records official updates plu
   assert.equal((await a.post(id)).history[0].action,'Verified by resident');
 });
 
-test('public hosting allows guest reading and individual signup without a pilot password', async t=>{
+async function hostedClient(t,google={}){
   const host='lokavaaz.example.test';
   const origin='https://'+host;
-  const app=createApp(':memory:','',{},origin);
+  const app=createApp(':memory:','',google,origin);
   await app.ready;
   app.listen(0,'127.0.0.1');
   await once(app,'listening');
@@ -245,6 +246,48 @@ test('public hosting allows guest reading and individual signup without a pilot 
     req.on('error',reject);
     req.end(body?JSON.stringify(body):undefined);
   });
+  return visit;
+}
+
+test('web sign-in validates the Google ID token and links returning residents by subject',async t=>{
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const webClientId='web-client.example.test';
+  const visit=await hostedClient(t,{webClientId,keys:publicKey});
+  const settings=(await visit('/api/state')).data;
+  assert.equal(settings.googleEnabled,true);
+  assert.equal(settings.googleWebClientId,webClientId);
+  const start=await visit('/api/googleStart',{});
+  const seed=start.headers['set-cookie'][0];
+  assert.match(seed,/^__Host-lokavaaz_google=.*; Secure; HttpOnly; SameSite=Strict; Path=\//);
+  const cookie=seed.split(';')[0];
+  const claims={email:'google@example.test',sub:'subject-1',email_verified:true,name:'New Resident',
+    nonce:start.data.nonce,iss:'https://accounts.google.com',aud:webClientId};
+  const login=async (overrides={},browser=cookie)=>{
+    const credential=await new SignJWT({...claims,...overrides}).setProtectedHeader({alg:'RS256'})
+      .setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return visit('/api/googleLogin',{credential},browser);
+  };
+  assert.equal((await login({},'')).status,401);
+  for(const different of [{aud:'other-client'},{iss:'https://other.example.test'},{nonce:'another-browser'},{email_verified:false}]){
+    assert.equal((await login(different)).status,401);
+  }
+  const first=await login();
+  assert.equal(first.status,200);
+  assert.equal(first.data.user.role,'Resident');
+  assert.equal(first.data.user.sid,null);
+  const session=first.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await visit('/api/state',null,session)).data.user.id,first.data.user.id);
+  assert.equal((await visit('/api/logout',{},session)).status,200);
+  const next=await visit('/api/googleStart',{});
+  const fresh=next.headers['set-cookie'][0].split(';')[0];
+  const second=await login({nonce:next.data.nonce},fresh);
+  assert.equal(second.data.user.id,first.data.user.id);
+  assert.equal((await login({nonce:next.data.nonce,sub:'different-subject'},fresh)).status,409);
+});
+
+test('public hosting allows guest reading and individual signup without a pilot password', async t=>{
+  const visit=await hostedClient(t);
+  assert.equal((await visit('/api/googleStart',{})).status,403);
   const home=await visit('/');
   assert.equal(home.status,200);
   assert.equal(home.headers['www-authenticate'],undefined);

@@ -17,8 +17,7 @@ export default async function handler(req,res) {
       const origin=process.env.PUBLIC_URL || (host && 'https://'+host);
       if(!origin || !/^postgres(ql)?:\/\//i.test(db||''))throw new Error('Missing hosting configuration');
       application=createApp(db,process.env.LOKAVAAZ_OFFICER_KEY,{
-        clientId:process.env.GOOGLE_CLIENT_ID,
-        clientSecret:process.env.GOOGLE_CLIENT_SECRET
+        webClientId:process.env.GOOGLE_WEB_CLIENT_ID
       },origin);
     }
     await application.ready;
