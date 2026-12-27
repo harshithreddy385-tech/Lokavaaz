@@ -9,6 +9,7 @@ function sideMenu(page,user,society){
     ${tab('go:funds','report','Community funds')}
     ${tab('go:records','records','Records')}
     ${tab('go:saved','saved','Saved posts')}
+    ${user.role==='President'&&!user.demo?tab('joinRequests','users','Join requests'):''}
     ${user.role==='President'?tab('go:review','medal','Review queue'):''}
     <hr>
     ${tab('history','clock','Colony timeline')}
@@ -46,11 +47,14 @@ function composer(user){
   </section>`;
 }
 
-function feedLayout({page,title,user,society,projects,records,q,areaPreview,fundCards=''}){
+function feedLayout({page,title,user,society,projects,records,q,areaPreview,joinCount=0,fundCards=''}){
   return `<main id="feedScroll" aria-label="Colony feed">
       <div class="feedLayout">
         ${sideMenu(page,user,society)}
         <section class="news">
+          ${joinCount&&page!=='saved'?btn('joinRequests',`<span class="areaTeaserIcon">${icon('users',22)}</span>
+            <span><b>${joinCount===1?'1 resident wants to join':joinCount+' residents want to join'}</b>
+            <small>Review join requests</small></span>${icon('right',19)}`,'areaTeaser'):''}
           ${page==='feed'?`<h1 class="visuallyHidden">Colony feed</h1>
             ${btn('go:area',`<span class="areaTeaserIcon">${icon('pin',22)}</span><span><b>What’s new in your area</b>
               <small>${esc(areaPreview||'See recent local activity')}</small></span>${icon('right',19)}`,'areaTeaser')}

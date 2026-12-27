@@ -1,12 +1,17 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from './database.mjs';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { networkInterfaces } from 'node:os';
 import { readFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const token = () => randomBytes(24).toString('hex');
+const deriveKey = promisify(scrypt);
+// Preserve existing local hashes. The prefix identifies the settings for new accounts.
+const passwordHash = (password,salt) => deriveKey(password,salt,64,
+  salt.startsWith('v2:') ? {N:32768,r:8,p:3,maxmem:64*1024*1024} : {});
 const code = () => randomBytes(6).toString('hex').toUpperCase();
 const now = () => new Date().toISOString();
 const departments = ['Water supply', 'Roads & transport', 'Electricity', 'Sanitation', 'Parks', 'General administration'];
@@ -20,6 +25,12 @@ function field(value, name, max = 120, min = 1) {
   check(s.length >= min && s.length <= max, name + ' must have ' + min + '–' + max + ' characters.');
   return s;
 }
+function residentDetails(body) {
+  const name = field(body.name,'Resident name',60,2);
+  const house = field(body.house_no,'House or flat number',40);
+  check(!/[\x00-\x1f\x7f]/.test(name + house),'Enter a single line for each resident detail.');
+  return {name, house};
+}
 function deadline(value) {
   if (!value) return null;
   check(typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) &&
@@ -32,10 +43,21 @@ function amount(n) {
   return +n;
 }
 
-export function createApp(file = ':memory:', officerKey = '', google = {}) {
+export function createApp(file = ':memory:', officerKey = '', google = {}, publicUrl = '') {
+  const site = publicUrl ? new URL(publicUrl) : null;
+  if(site && (site.protocol!=='https:' || site.username || site.password || site.pathname!=='/' || site.search || site.hash)){
+    throw new Error('PUBLIC_URL must be the HTTPS origin of the web app.');
+  }
+  const secureCookie = site ? '; Secure' : '';
+  const hostedHosts=new Set(site?[site.host]:[]);
+  if(site && process.env.VERCEL==='1'){
+    for(const name of [process.env.VERCEL_URL,process.env.VERCEL_BRANCH_URL]){
+      if(name)hostedHosts.add(name.toLowerCase());
+    }
+  }
   const googleClientId = (google.clientId || '').trim();
   const googleClientSecret = (google.clientSecret || '').trim();
-  const googleRedirectUri = (google.redirectUri || '').trim();
+  const googleRedirectUri = site ? site.origin+'/auth/google/callback' : (google.redirectUri || '').trim();
   const googleEnabled = Boolean(googleClientId && googleClientSecret);
   let store;
   const one = (sql,...args) => store.one(sql,...args);
@@ -58,6 +80,14 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     CREATE TABLE IF NOT EXISTS users(
       id INTEGER PRIMARY KEY, sid INTEGER REFERENCES societies, name TEXT, role TEXT, email TEXT UNIQUE, salt TEXT,
       hash BLOB, demo INTEGER DEFAULT 0, face INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS community_join_requests(
+      id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id), sid INTEGER NOT NULL REFERENCES societies(id),
+      resident_name TEXT NOT NULL, house_no TEXT NOT NULL, requested_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined','cancelled')),
+      reviewed_by INTEGER REFERENCES users(id), resolved_at TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS one_pending_join ON community_join_requests(uid) WHERE status='pending';
+    CREATE INDEX IF NOT EXISTS colony_pending_joins ON community_join_requests(sid,id) WHERE status='pending';
+    CREATE INDEX IF NOT EXISTS resident_join_history ON community_join_requests(uid,id);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid INTEGER REFERENCES users, expires INTEGER);
     CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, sid INTEGER REFERENCES societies, mime TEXT, content BLOB);
     CREATE TABLE IF NOT EXISTS posts(
@@ -103,10 +133,13 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       if (!(await many('PRAGMA table_info(posts)')).some(c=>c.name==='public_city')) {
         await store.exec("ALTER TABLE posts ADD COLUMN public_city TEXT NOT NULL DEFAULT ''");
       }
-      if (!(await many('PRAGMA table_info(users)')).some(c=>c.name==='google_sub')) {
+      const userColumns = new Set((await many('PRAGMA table_info(users)')).map(c=>c.name));
+      if (!userColumns.has('google_sub')) {
         await store.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
         await store.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
       }
+      if (!userColumns.has('resident_name')) await store.exec('ALTER TABLE users ADD COLUMN resident_name TEXT');
+      if (!userColumns.has('house_no')) await store.exec('ALTER TABLE users ADD COLUMN house_no TEXT');
     }
     await run(`UPDATE posts SET public_city=trim(substr(location,1,instr(location,' · ')-1))
       WHERE sid IS NULL AND public_city='' AND instr(location,' · ')>0`);
@@ -120,7 +153,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     throw error;
   });
   ready.catch(()=>{});
-  const member = async (id) => (await one('SELECT id,sid,name,role,face,demo FROM users WHERE id=?', id));
+  const member = async (id) => (await one('SELECT id,sid,name,role,face,demo,resident_name,house_no FROM users WHERE id=?', id));
   async function record(pid, actor, action, note='', image=null) {
     const stamp = now();
     const entry=(await run('INSERT INTO history(pid,actor,action,note,stamp,image) VALUES(?,?,?,?,?,?)',pid,actor,action,note,stamp,image));
@@ -167,7 +200,15 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     }
     const fundMembers = society && u.role==='President' ?
       await many('SELECT id,name FROM users WHERE sid=? ORDER BY name',sid) : [];
+    const joinRequest = u && !society && !u.demo && u.role==='Resident' ?
+      await one(`SELECT r.id,r.status,r.requested_at,r.resident_name,r.house_no,s.name,s.city
+        FROM community_join_requests r JOIN societies s ON s.id=r.sid
+        WHERE r.uid=? ORDER BY r.id DESC LIMIT 1`,uid) : null;
+    const joinRequests = society && !u.demo && u.role==='President' ?
+      await many(`SELECT id,resident_name,house_no,requested_at FROM community_join_requests
+        WHERE sid=? AND status='pending' ORDER BY id`,sid) : [];
     return { user:u ?? null, society:society ?? null, posts, notifications, area, fundraisers, fundMembers,
+      joinRequest:joinRequest ?? null, joinRequests,
       departments, types, topics, officerEnabled:!!officerKey, googleEnabled };
   }
 
@@ -207,18 +248,65 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     (await run('INSERT INTO files VALUES(?,?,?,?)',id,sid,'image/'+match[1],content));
     return id;
   }
+  // Membership changes run in one transaction. SQLite already holds a write lock.
+  const membershipAccount = id => one(`SELECT id,sid,role,demo FROM users WHERE id=?${store.postgres?' FOR UPDATE':''}`,id);
+  const pendingMembership = uid => one("SELECT id FROM community_join_requests WHERE uid=? AND status='pending'",uid);
+  async function requestMembership(uid, body) {
+    const applicant = await membershipAccount(uid);
+    check(applicant && !applicant.demo && applicant.role==='Resident','Sign in with your own resident account to join a community.',403);
+    check(applicant.sid == null,'You already belong to a community.',409);
+    // Check before locking the president, who may be reviewing this request concurrently.
+    const duplicate='You already have a pending request. Check the Colony tab.';
+    check(!await pendingMembership(uid),duplicate,409);
+    const resident = residentDetails(body);
+    const invite = field(body.invite,'Invitation code').toUpperCase();
+    const target = await one(`SELECT s.id FROM societies s JOIN users owner ON owner.sid=s.id
+      WHERE s.invite=? AND s.demo=0 AND owner.role='President' AND owner.demo=0${store.postgres?' FOR UPDATE':''}`,invite);
+    check(target,'Check the invitation code with your community president.');
+    const result = await run(`INSERT INTO community_join_requests(uid,sid,resident_name,house_no,requested_at)
+      VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`,uid,target.id,resident.name,resident.house,now());
+    check(result.changes===1,duplicate,409);
+    return {status:'pending'};
+  }
+  async function reviewMembership(uid, body) {
+    const owner = await membershipAccount(uid);
+    check(owner?.sid && !owner.demo && owner.role==='President','Only the community president can review join requests.',403);
+    check(Number.isSafeInteger(body.id) && ['approve','decline'].includes(body.decision),'Choose a request and a decision.');
+    const status = body.decision==='approve' ? 'approved' : 'declined';
+    const result = await run(`UPDATE community_join_requests SET status=?,reviewed_by=?,resolved_at=?
+      WHERE id=? AND sid=? AND status='pending'`,status,uid,now(),body.id,owner.sid);
+    check(result.changes===1,'This request is no longer pending.',409);
+    if (status==='approved') {
+      const request = await one('SELECT uid,resident_name,house_no FROM community_join_requests WHERE id=?',body.id);
+      const linked = await run(`UPDATE users SET sid=?,resident_name=?,house_no=?
+        WHERE id=? AND sid IS NULL AND role='Resident' AND demo=0`,owner.sid,request.resident_name,request.house_no,request.uid);
+      check(linked.changes===1,'This resident can no longer join the community.',409);
+    }
+    return {status};
+  }
   async function account(action, b, u = null) {
     if (action === 'demo') {
+      check(!site,'Demo accounts are disabled.',404);
       const id = {resident:1,president:2,official:3,neighbor:4}[b.as];
       check(Number.isInteger(id), 'Unknown demo.');
-      return (await member(id));
+      const demoUser = await member(id);
+      check(demoUser?.demo,'Demo account unavailable.',404);
+      return demoUser;
     }
     if (action === 'logout') return null;
     if (action === 'createCommunity' || (action === 'register' && b.mode === 'create' && (b.email == null || String(b.email).trim() === ''))) {
       check(u, 'Your session has expired. Sign in again to add a community.', 401);
       check(!u.demo, 'Sign in with your own account to add a community.', 403);
+      const current = await membershipAccount(u.id);
+      check(current && current.sid===u.sid,'Your community changed. Refresh and try again.',409);
+      check(!await pendingMembership(u.id),
+        'Cancel your pending request in Colony before adding a community.',409);
+      if (current.role==='President') {
+        check(!await one("SELECT id FROM community_join_requests WHERE sid=? AND status='pending'",current.sid),
+          'Review your pending join requests before adding a community.',409);
+      }
       const sid = (await run('INSERT INTO societies(name,city,invite) VALUES(?,?,?)',field(b.society,'Society name',80,2),field(b.city,'City',60,2),code())).lastInsertRowid;
-      await run('UPDATE users SET sid=?, role=? WHERE id=?', sid, 'President', u.id);
+      await run('UPDATE users SET sid=?, role=?, resident_name=NULL, house_no=NULL WHERE id=?', sid, 'President', u.id);
       return (await member(u.id));
     }
     const email = field(b.email,'Email',180).toLowerCase();
@@ -226,7 +314,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     const password = field(b.password,'Password',128,8);
     if (action === 'login') {
       const row = (await one('SELECT * FROM users WHERE email=?',email));
-      const hash = scryptSync(password,row?.salt || 'unused',64);
+      const hash = await passwordHash(password,row?.salt || 'v2:unused');
       check(row && row.hash && timingSafeEqual(hash,row.hash),'Incorrect email or password.',401);
       return (await member(row.id));
     }
@@ -236,20 +324,30 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     if (b.mode === 'create') {
       sid = (await run('INSERT INTO societies(name,city,invite) VALUES(?,?,?)',field(b.society,'Society name',80,2),field(b.city,'City',60,2),code())).lastInsertRowid;
       role = 'President';
-    } else if (b.mode === 'join') {
-      sid = (await one('SELECT id FROM societies WHERE invite=? AND demo=0',field(b.invite,'Invite code').toUpperCase()))?.id;
-      check(sid,'Check the invitation code with your society president.');
+    } else if (b.mode === 'join' || b.mode === 'resident') {
       role = 'Resident';
     } else {
       check(b.mode === 'official' && officerKey && b.invite === officerKey, 'Officer registration requires a valid server key.',403);
       role = 'Official';
     }
-    const salt = token();
-    return (await member((await run('INSERT INTO users(sid,name,role,email,salt,hash) VALUES (?,?,?,?,?,?)',sid,name,role,email,salt,scryptSync(password,salt,64))).lastInsertRowid));
+    const salt = 'v2:'+token();
+    const inserted = await run('INSERT INTO users(sid,name,role,email,salt,hash) VALUES (?,?,?,?,?,?)',
+      sid,name,role,email,salt,await passwordHash(password,salt));
+    if (b.mode==='join') await requestMembership(inserted.lastInsertRowid,b);
+    return await member(inserted.lastInsertRowid);
   }
 
   async function change(action, b, u) {
     check(u,'Sign in to continue.',401);
+    if (action === 'joinCommunity') return requestMembership(u.id,b);
+    if (action === 'reviewJoinRequest') return reviewMembership(u.id,b);
+    if (action === 'cancelJoinRequest') {
+      check(Number.isSafeInteger(b.id),'Choose a request.');
+      const cancelled = await run(`UPDATE community_join_requests SET status='cancelled',resolved_at=?
+        WHERE id=? AND uid=? AND status='pending'`,now(),b.id,u.id);
+      check(cancelled.changes===1,'This request is no longer pending.',409);
+      return {status:'cancelled'};
+    }
     if (action === 'fundCreate') {
       check(u.sid,'Join a community to request a fund.',403);
       const title = field(b.title,'Fund name',120,4);
@@ -405,20 +503,11 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     const email = field(profile.email, 'Email', 180).toLowerCase();
     const sub = field(profile.sub, 'Google account ID', 255);
     const name = field((profile.name || email.split('@')[0]).slice(0, 60), 'Name', 60, 2);
-    const defaultSociety = await one('SELECT id FROM societies WHERE demo=1 ORDER BY id ASC LIMIT 1');
-    const defaultSid = defaultSociety?.id ?? null;
-    let existing = await one('SELECT * FROM users WHERE google_sub=?', sub);
-    if (!existing) {
-      existing = await one('SELECT * FROM users WHERE email=?', email);
-      if (existing) await run('UPDATE users SET google_sub=? WHERE id=?', sub, existing.id);
-    }
-    if (existing) {
-      if (existing.sid == null && existing.role === 'Resident' && defaultSid != null) {
-        await run('UPDATE users SET sid=? WHERE id=?', defaultSid, existing.id);
-      }
-      return await member(existing.id);
-    }
-    const inserted = await run('INSERT INTO users(sid,name,role,email,google_sub) VALUES (?,?,?,?,?)', defaultSid, name, 'Resident', email, sub);
+    const existing = await one('SELECT * FROM users WHERE google_sub=?', sub);
+    if (existing) return await member(existing.id);
+    // A matching email entered at password signup does not prove account ownership.
+    if(await one('SELECT id FROM users WHERE email=?',email))return null;
+    const inserted = await run('INSERT INTO users(name,role,email,google_sub) VALUES (?,?,?,?)', name, 'Resident', email, sub);
     return await member(inserted.lastInsertRowid);
   }
   const redirect = (res, location, cookies) => {
@@ -442,7 +531,22 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
     const normalized = host.trim().toLowerCase();
     if (/^[a-z0-9.-]+$/.test(normalized)) allowedHosts.add(normalized);
   }
+  const limits=new Map();
+  function throttle(key,max,windowMs){
+    const time=Date.now();
+    let bucket=limits.get(key);
+    if(!bucket || time>=bucket.until){
+      if(limits.size>=10000){
+        for(const [k,v] of limits)if(v.until<=time)limits.delete(k);
+        check(limits.size<10000,'Too many requests. Try again later.',429);
+      }
+      bucket={count:0,until:time+windowMs};
+      limits.set(key,bucket);
+    }
+    check(++bucket.count<=max,'Too many requests. Try again later.',429);
+  }
   const server = createServer(async (req,res) => {
+    if(site)res.setHeader('Strict-Transport-Security','max-age=31536000');
     const send = (status,body,mime='application/json') => {
       res.writeHead(status,{'Content-Type':mime,'Cache-Control':mime==='image/jpeg' && req.url.startsWith('/photos/')?'public, max-age=3600':'no-store','X-Content-Type-Options':'nosniff',
         'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
@@ -453,9 +557,16 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
       await ready;
       const hostHeader = (req.headers.host || '').toLowerCase();
       const hostMatch = /^([a-z0-9.-]+)(?::\d{1,5})?$/.exec(hostHeader);
-      check(hostMatch && allowedHosts.has(hostMatch[1]),'Use a permitted local address.',403);
       const parsedUrl = new URL(req.url,'http://localhost');
       const url = parsedUrl.pathname;
+      if(url==='/healthz' && ['GET','HEAD'].includes(req.method)){
+        await one('SELECT 1 AS ok');
+        return send(200,{ok:true});
+      }
+      check(site ? hostedHosts.has(hostHeader) : hostMatch && allowedHosts.has(hostMatch[1]),'Use the configured website address.',403);
+      const client=site && process.env.VERCEL==='1'
+        ? req.headers['x-vercel-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress
+        : req.socket.remoteAddress;
       const splashFiles = {
         '/lokavaaz-splash.mp4':'lokavaaz-splash.mp4',
         '/lokavaaz-splash-wide.mp4':'lokavaaz-splash-wide.mp4',
@@ -494,16 +605,16 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         authUrl.searchParams.set('state', oauthState);
         authUrl.searchParams.set('prompt', 'select_account');
         return redirect(res, authUrl.toString(),
-          `lokavaaz_oauth_state=${oauthState}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=600`);
+          `lokavaaz_oauth_state=${oauthState}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=600${secureCookie}`);
       }
       if (req.method === 'GET' && url === '/auth/google/callback') {
-        const clearState = 'lokavaaz_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0';
+        const clearState = 'lokavaaz_oauth_state=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0'+secureCookie;
         if (!googleEnabled) return redirect(res, '/?authError=google_not_configured', clearState);
         if (parsedUrl.searchParams.get('error')) return redirect(res, '/?authError=cancelled', clearState);
         const oauthCode = parsedUrl.searchParams.get('code') || '';
         const returnedState = parsedUrl.searchParams.get('state') || '';
         const cookieState = (req.headers.cookie || '').match(/(?:^|; *)lokavaaz_oauth_state=([a-f0-9]+)/)?.[1] || '';
-        const validState = returnedState && cookieState && returnedState.length === cookieState.length &&
+        const validState = /^[a-f0-9]{48}$/.test(returnedState) && returnedState.length === cookieState.length &&
           timingSafeEqual(Buffer.from(returnedState), Buffer.from(cookieState));
         if (!oauthCode || !validState) return redirect(res, '/?authError=invalid_state', clearState);
         const redirectUri = googleRedirectUri || `http://${req.headers.host}/auth/google/callback`;
@@ -529,17 +640,18 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
           return redirect(res, '/?authError=unverified_email', clearState);
         }
         const user = await transact(async () => await googleUser(profile));
+        if(!user)return redirect(res,'/?authError=existing_email',clearState);
         const sid = token(), ttl = 60*60*24*7;
         const oldKey = (req.headers.cookie || '').match(/(?:^|; *)lokavaaz=([a-f0-9]+)/)?.[1] || '';
         await run('DELETE FROM sessions WHERE token=? OR expires<=?', oldKey, Date.now());
         await run('INSERT INTO sessions VALUES(?,?,?)', sid, user.id, Date.now()+ttl*1000);
         return redirect(res, user.sid ? '/#feed' : '/#public', [
-          `lokavaaz=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${ttl}`,
-          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+          `lokavaaz=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${ttl}${secureCookie}`,
+          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+secureCookie,
           clearState
         ]);
       }
-      if (req.method === 'GET' && Object.hasOwn(assets,url)) {
+      if (['GET','HEAD'].includes(req.method) && Object.hasOwn(assets,url)) {
         const path = assets[url];
         return send(200,readFileSync(new URL('public/'+path,import.meta.url)),{html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',mjs:'text/javascript; charset=utf-8',css:'text/css',svg:'image/svg+xml',jpg:'image/jpeg'}[path.split('.').pop()]);
       }
@@ -555,26 +667,41 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         return send(200,f.content,f.mime);
       }
       check(req.method === 'POST' && url.startsWith('/api/'),'Not found',404);
-      check(!req.headers.origin || req.headers.origin === 'http://'+req.headers.host,'Invalid origin.',403);
+      check(site ? req.headers.origin==='https://'+hostHeader : !req.headers.origin || req.headers.origin === 'http://'+req.headers.host,'Invalid origin.',403);
       check(req.headers['content-type'] === 'application/json','JSON required.',415);
-      const chunks = [];
-      let bytes = 0;
-      for await(const chunk of req) {
-        bytes += chunk.length;
-        check(bytes <= 3000000,'Request too large.',413);
-        chunks.push(chunk);
-      }
-      let b;
-      try { b=JSON.parse(Buffer.concat(chunks).toString()); } catch { check(false,'Invalid JSON.'); }
-      check(b && typeof b==='object','Invalid request.');
       const action=url.slice(5);
+      if(site){
+        throttle('write:'+client,120,60000);
+        if(action==='login'||action==='register')throttle('auth:'+client,20,60000);
+        if(action==='register')throttle('registration:'+client,10,600000);
+        if(action==='joinCommunity'||action==='createCommunity')throttle('community:'+uid,12,600000);
+      }
+      const maxBytes=['post','progress'].includes(action)?3000000:65536;
+      let b=req.body;
+      if(b===undefined){
+        const chunks = [];
+        let bytes = 0;
+        for await(const chunk of req) {
+          bytes += chunk.length;
+          check(bytes <= maxBytes,'Request too large.',413);
+          chunks.push(chunk);
+        }
+        b=Buffer.concat(chunks).toString();
+      } else {
+        check(Buffer.byteLength(typeof b==='string'?b:JSON.stringify(b))<=maxBytes,'Request too large.',413);
+      }
+      if(typeof b==='string'){
+        try { b=JSON.parse(b); } catch { check(false,'Invalid JSON.'); }
+      }
+      check(b && typeof b==='object','Invalid request.');
+      if(site && action==='login' && typeof b.email==='string')throttle('login:'+b.email.trim().toLowerCase().slice(0,180),12,300000);
       if (['register','login','logout','demo','createCommunity'].includes(action)) {
         const user = (await transact(async()=>(await account(action,b,u))));
         const sid = token(), ttl = 60*60*24*7;
         (await run('DELETE FROM sessions WHERE token=? OR expires<=?',key,Date.now()));
         if (user) (await run('INSERT INTO sessions VALUES(?,?,?)',sid,user.id,Date.now()+ttl*1000));
-        res.setHeader('Set-Cookie',['lokavaaz='+sid+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(user ? ttl : 0),
-          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0']);
+        res.setHeader('Set-Cookie',['lokavaaz='+sid+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+(user ? ttl : 0)+secureCookie,
+          'chapter=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+secureCookie]);
         return send(200,{user});
       }
       return send(200,(await transact(async()=>{
@@ -588,7 +715,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
         return result;
       })));
     } catch(e) {
-      if (!e.status) console.error(e);
+      if (!e.status) console.error(site ? 'Server error: '+(e.code||e.name) : e);
       send(e.status || 500, {error:e.status ? e.message : 'Could not complete that request.'});
     }
   });
@@ -602,6 +729,10 @@ export function createApp(file = ':memory:', officerKey = '', google = {}) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const publicUrl=process.env.PUBLIC_URL || '';
+  if (process.env.NODE_ENV === 'production' && !publicUrl) {
+    throw new Error('Set PUBLIC_URL to the public HTTPS origin.');
+  }
   if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL is required in production.');
   }
@@ -633,7 +764,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     clientId: process.env.GOOGLE_CLIENT_ID,
     clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     redirectUri: process.env.GOOGLE_REDIRECT_URI
-  });
+  },publicUrl);
   try {
     await app.ready;
   } catch (error) {

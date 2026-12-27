@@ -51,6 +51,10 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 .communityWelcome{flex:1;overflow:auto;padding:clamp(20px,5vw,64px) 16px;background:var(--hint)}
 .communityWelcome .paper{max-width:620px;margin:0 auto;padding:clamp(20px,4vw,36px);border:1px solid var(--line);border-radius:16px;background:#fffcf6}
 .communityWelcome p{margin:8px 0 16px;color:var(--muted)}
+.communityWelcome .paper,.joinRequest{overflow-wrap:anywhere}
+.joinRequest{border-top:1px solid var(--line);padding-top:16px;margin-top:12px}
+.joinRequest small{color:var(--muted)}
+.joinRequest .actions{margin:12px 0 0}
 header{position:relative;z-index:2;display:flex;align-items:center;padding:13px 2%;gap:22px;border-bottom:1px solid var(--line);background:#fffcf6}
 .brand{font-size:1.65rem;font-weight:750;letter-spacing:-.055em;color:var(--indigo);gap:10px}
 .location,.profile{text-align:left;font-weight:650;line-height:1.35}

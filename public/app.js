@@ -9,6 +9,9 @@ let data, user, society, local, civic, page='feed', q='', busy=false;
 const get = id=>data.posts.find(p=>p.id===Number(id));
 const official = p=>!p.sid && user?.role==='Official' && user.demo===p.demo;
 const president = ()=>user?.role==='President';
+const pendingJoin = ()=>data.joinRequest?.status==='pending';
+const canJoin = ()=>user?.role==='Resident' && !user.demo && !society && !pendingJoin();
+const canReviewJoins = ()=>president() && !user.demo && !!society;
 const isTask = p=>['Approved','In progress','Awaiting verification','Verified'].includes(p.status);
 const linked = p=>p.publicId?get(p.publicId):p;
 const label = p=>p.publicId?'Public · '+label(linked(p)):p.status==='Open'?(p.urgent?'Urgent':p.requested?'Review requested':'Open for voting'):p.progress===null?'Reopened':p.status;
@@ -36,6 +39,7 @@ async function load(){
 
 const compact=window.matchMedia('(max-width: 820px)');
 const publicSpace=()=>['public','publicRecords'].includes(page);
+const visitorPage=target=>['public','publicRecords','area'].includes(target);
 const social=()=>['feed','saved','review'].includes(page);
 const discussions=new Set();
 const archive=()=>['records','publicRecords'].includes(page);
@@ -146,7 +150,8 @@ function more(){
   const item=(action,ic,text)=>btn(action,icon(ic,22)+`<span>${text}</span>`+icon('right',18),'role');
   show('More',`<div class="more-list">
     ${item('go:area','pin','What’s new in your area')}
-    ${item('auth:create','building','Add community')}
+    ${pendingJoin()?item('go:communities','clock','View join request'):item('auth:create','building','Add community')}
+    ${canReviewJoins()?item('joinRequests','users',`Join requests (${data.joinRequests.length})`):''}
     ${society?item('society','building',esc(society.name))+item('go:funds','report','Community funds')+(president()?item('go:review','medal','Waiting for approval'):'')+
       item('go:saved','saved','Saved posts')+item('history','clock','Colony timeline')+item('report','report','Term report')+
       item(publicSpace()?'go:feed':'go:public',publicSpace()?'home':'public',publicSpace()?'My colony':'City board') : ''}
@@ -157,20 +162,16 @@ function signInGate(){
   shell.innerHTML=`<main class="authGate" aria-label="Sign in to Lokavaaz">
     <section class="authCard">
       <div class="authBrand"><img src="/mark.svg" width="52" height="52" alt=""><h1>Lokavaaz</h1></div>
-      <p class="authSub">Sign in to access your colony and city updates.</p>
-      ${googleButton()}
-      <div class="authDivider"><span>or sign in with email</span></div>
+      <p class="authSub">Sign in to access your private colony.</p>
+      ${data.googleEnabled?googleButton()+'<div class="authDivider"><span>or sign in with email</span></div>':''}
       <form data-form="login">
         ${input('email','Email','email','','required maxlength="180" autocomplete="username" placeholder="you@example.com"')}
         ${input('password','Password','password','','required minlength="8" maxlength="128" autocomplete="current-password" placeholder="8+ characters"')}
         <div class="error" role="alert"></div>
         <button class="primary wide">Sign in</button>
       </form>
-      <div class="authLinks">
-        ${btn('auth:create','Create community','link')}
-        <span>·</span>
-        ${btn('auth:join','Join with code','link')}
-      </div>
+      <div class="authLinks">New here? ${btn('auth:resident','Create account','link')}</div>
+      ${btn('go:public',icon('public',18)+' Browse City board','link wide')}
     </section>
   </main>`;
 }
@@ -216,8 +217,25 @@ function showIntro(){
   play.addEventListener('click',()=>{play.hidden=true;void tryPlay();});
   void tryPlay();
 }
+function colonyWelcome(){
+  const request=data.joinRequest;
+  const city=btn('go:public',icon('public',20)+' Browse City board','link');
+  if(pendingJoin())return `<h1>Request pending</h1>
+    <p><b>${esc(request.name)}</b> · ${esc(request.city)}</p>
+    <div class="notice">${icon('clock',21)}<span>${esc(request.resident_name)} · House / flat ${esc(request.house_no)}<br>Sent ${stamp(request.requested_at)}</span></div>
+    <p>The community president needs to approve your request before you can see the private colony feed and projects.</p>
+    <div class="actions">${city}${btn('cancelJoinRequest:'+request.id,'Cancel request','secondary')}</div>`;
+  return `<h1>${page==='projects'?'Colony projects':'Your colony'}</h1>
+    ${request?.status==='declined'?`<p role="status"><b>${esc(request.name)} declined your request.</b> Check your details with the president before trying again.</p>`:''}
+    <p>Create a community or use an invitation code to request access. The community president reviews each request.</p>
+    <div class="actions">${btn('auth:create',icon('plus',20)+' Add community','primary')}
+    ${canJoin()?btn('auth:join','Join with code','secondary'):''}</div>
+    <h3>Colony activity</h3><p>Once you have a colony, you can share issues, proposals and “Is it only me?” posts.</p>
+    ${city}`;
+}
 function render(){
-  if(!user){ signInGate(); return; }
+  if(!user&&!visitorPage(page)){ signInGate(); return; }
+  if(society&&page==='communities')page='feed';
   if(!society&&!publicSpace()&&!['area','communities','projects'].includes(page))page='communities';
   const unread=data.notifications.filter(n=>!n.read).length;
   const sub=publicSpace()?'Public city reports':society?`${society.members} members · Colony`:'Local bulletin';
@@ -231,13 +249,7 @@ function render(){
     </div></header>`;
   shell.classList.toggle('social',social());
   if(page==='communities'||(page==='projects'&&!society)){
-    mountPage(header+`<main class="communityWelcome"><section class="paper">
-      <h1>${page==='projects'?'Colony projects':'Your colony'}</h1><p>Create a community or join an existing one to see its feed and projects.</p>
-      <div class="actions">${btn('auth:create',icon('plus',20)+' Add community','primary')}
-      ${btn('auth:join','Join with code','secondary')}</div>
-      <h3>Colony activity</h3><p>Once you have a colony, you can share issues, proposals and “Is it only me?” posts.</p>
-      ${btn('go:public',icon('public',20)+' Browse City board','link')}
-    </section></main>`);
+    mountPage(header+`<main class="communityWelcome"><section class="paper">${colonyWelcome()}</section></main>`);
     return;
   }
   if(page==='area'){
@@ -260,6 +272,7 @@ function render(){
     const publicCount=nearby.filter(x=>!x.privatePost).length;
     const areaPreview=selectedArea().city?`${selectedArea().city} · ${publicCount} public reports · ${nearby.length-publicCount} society updates this week`:'';
     mountPage(header+feedLayout({page,title:titles[page],user,society,projects,records,q,areaPreview,
+      joinCount:canReviewJoins()?data.joinRequests.length:0,
       fundCards:(data.fundraisers||[]).map(fundCard).join('')}));
     draw();
     return;
@@ -270,11 +283,11 @@ function render(){
       ${selectedType||sortMode!=='Newest'?btn('clear',(selectedType||sortMode)+icon('close',16),'selection'):''}
       ${archive()?'<p class="guide">Completed work, including reports waiting for a resident to confirm.</p>':''}
       ${publicSpace()?cityPicker():''}
-      ${publicSpace()?'<p class="guide">Local demo only. These reports are visible to visitors. No agency is connected.</p>':''}
+      ${publicSpace()?'<p class="guide">City reports are public. No government agency is connected.</p>':''}
       ${publicSpace()?btn('go:area',icon('pin',18)+' What’s new in your area','link'):''}
-      ${publicSpace()?btn('auth:create',icon('plus',18)+' Add community','link'):''}
+      ${publicSpace()&&user?(pendingJoin()?btn('go:communities','View join request','link'):btn('auth:create',icon('plus',18)+' Add community','link')):''}
       <div id="list"></div>
-      ${publicSpace()?(!user?btn('account','Sign in or join','primary compose'):''):btn('new',icon('plus',23)+'New post','primary compose')}
+      ${publicSpace()?(!user?btn('go:communities','Sign in or join','primary compose'):''):btn('new',icon('plus',23)+'New post','primary compose')}
     </aside><section id="conversation"></section></main>`);
   draw();
 }
@@ -528,7 +541,7 @@ function act(action,id){
       '<p>At 100%, a photo or a note of at least 20 characters is needed. A resident can then confirm the work in Records.</p>';
   }
   if(action==='escalate'){
-    html+=`<div class="notice">Only the details you enter below will appear on the public pilot board. No agency will be contacted.</div>`+
+    html+=`<div class="notice">Anyone can read this City report. Leave out private details. No agency will be contacted.</div>`+
       select('department','Responsible department',data.departments,p.topic==='Water'?'Water supply':null)+
       input('city','Public city','text',society.city,'required minlength="2" maxlength="60"')+
       input('location','General area or ward','text','','required minlength="2" maxlength="100"')+input('title','Public title','text','','required minlength="4" maxlength="120"')+
@@ -555,42 +568,81 @@ function kindChange(){ $('#urgent').hidden=$('[name=kind]').value!=='Issue'; }
 const googleMark=`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.2 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.2a12 12 0 0 0 0 10.8l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z"/></svg>`;
 function googleButton(){
   if(data.googleEnabled) return `<a class="googleBtn" href="/auth/google">${googleMark}Continue with Google</a>`;
-  return btn('googleSetup',`${googleMark}Continue with Google`,'googleBtn');
+  return '';
 }
 function account(){
-  show('Your account',`<div class="line identity">${avatar(user,43)}<div><b>${esc(user?.name||'Public visitor')}</b><div class="sub">${esc(society?.name||'Government desk')}</div></div></div>
-  <div class="googleWrap">${googleButton()}</div>
+  if(!user){go('communities');return;}
+  show('Your account',`<div class="line identity">${avatar(user,43)}<div><b>${esc(user.name)}</b><div class="sub">${esc(society?.name||(pendingJoin()?'Colony request pending':user.role))}</div></div></div>
+  ${society && user?.house_no?`<p class="sub">Resident · ${esc(user.resident_name)}<br>House / flat no. · ${esc(user.house_no)}</p>`:''}
+  ${data.googleEnabled?'<div class="googleWrap">'+googleButton()+'</div>':''}
    <hr><h4>Private societies</h4><div class="actions">
-   ${btn('auth:create','Add community','primary')}${btn('auth:join','Join with code','secondary')}${btn('auth:login','Sign in','secondary')}
+   ${pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}${canJoin()?btn('auth:join','Join with code','secondary'):''}${btn('auth:login','Sign in','secondary')}
    ${data.officerEnabled?btn('auth:official','Officer registration','secondary'):''}</div>
    ${user?btn('logout','Sign out','link'):''}`);
 }
 function auth(mode){
-  if(mode==='create'&&(!user||user.demo)){
-    show('Add community',`<p>Sign in first to add a community.</p>
-      <div class="actions">${btn('auth:login','Sign in','primary')}${btn('close','Cancel','secondary')}</div>`);
+  const label={resident:'Create account',create:'Add community',login:'Sign in',join:'Request to join',official:'Officer registration'}[mode];
+  const req='required maxlength="60"';
+  if((mode==='create'||mode==='join')&&(!user||user.demo)){
+    show(label,`<p>Sign in first to ${mode==='join'?'join':'add'} a community.</p>
+      <div class="actions">${btn('auth:login','Sign in','primary')}${btn('auth:resident','Create account','secondary')}</div>`);
     return;
   }
-  const label={create:'Add community',login:'Sign in',join:'Join society',official:'Officer registration'}[mode];
-  const req='required maxlength="60"';
-  const needAccount=mode!=='create';
-  show(label,`${mode==='login'?`<div class="googleWrap">${googleButton()}<div class="authDivider"><span>or use email</span></div></div>`:''}`+form(mode==='create'?'createCommunity':mode==='login'?'login':'register',`
+  if(mode==='join'){
+    show(label,form('joinCommunity',
+      '<p>The community president will review your name and house or flat number. Your registered email stays linked to your account.</p>'+
+      input('invite','Invitation code','text','','required maxlength="120" autocomplete="off" autocapitalize="characters" spellcheck="false"')+
+      input('name','Resident name','text',user.name,'required minlength="2" maxlength="60" autocomplete="name"')+
+      input('house_no','House or flat number','text','','required maxlength="40" autocomplete="off" spellcheck="false" placeholder="e.g. B-204 or 12/A"'),'Send request'));
+    return;
+  }
+  if(mode==='create'){
+    show(label,form('createCommunity',
+      '<p>Create a community.</p>'+input('society','Community name','text','',req)+input('city','City','text','',req),label));
+    return;
+  }
+  show(label,`${mode==='login'&&data.googleEnabled?`<div class="googleWrap">${googleButton()}<div class="authDivider"><span>or use email</span></div></div>`:''}`+form(mode==='login'?'login':'register',`
     <input type="hidden" name="mode" value="${mode}">
-    ${mode==='create'?`<p>Create a community${needAccount?' and its first president account':''}.</p>`+input('society','Community name','text','',req)+input('city','City','text','',req):''}
-    ${mode==='join'||mode==='official'?input('invite',mode==='join'?'Society invitation code':'Officer registration key','password','','required'):''}
-    ${mode!=='login'&&needAccount?input('name','Your full name','text','',req):''}
-    ${needAccount?input('email','Email','email','','required maxlength="180" autocomplete="username"')+
-      input('password','Password · 8+ characters','password','','required minlength="8" maxlength="128" autocomplete="'+(mode==='login'?'current':'new')+'-password"')+
-      '<p>Use local test credentials. This account lives only on this server.</p>':''}`,label));
+    ${mode==='resident'?'<p>Create your own colony or request to join one after signing up.</p>'+input('name','Your name','text','','required minlength="2" maxlength="60" autocomplete="name"'):''}
+    ${mode==='official'?input('invite','Officer registration key','password','','required')+input('name','Your full name','text','',req):''}
+    ${input('email','Email','email','','required maxlength="180" autocomplete="username"')}
+    ${input('password','Password · 8+ characters','password','','required minlength="8" maxlength="128" autocomplete="'+(mode==='login'?'current':'new')+'-password"')}
+    ${mode==='resident'?'<p>This is a public trial. Use a unique password and avoid sensitive personal details. Trial data may be removed.</p>':''}`,label));
 }
 function info(){
   show(society.name,`<div class="sub">${icon('lock')} Private · ${esc(society.city)} · ${society.members} members</div>
     <p>Members can post, vote, discuss and request escalation. The president records decisions and can publish a separate summary to the public board.</p>
     ${society.demo?'<div class="notice">This is a shared demo. Create a society for a separate private space.</div>':society.invite?
-      `<h4>Resident invitation code</h4><div class="context row"><b>${esc(society.invite)}</b>${ib('copy','copy','Copy code')}</div>
-      <p>Anyone with this code can join on this server. Resetting it will disable the old code for future signups.</p>${btn('rotate','Reset invite code','secondary')}`:
+      `${btn('joinRequests',icon('users')+`Join requests (${data.joinRequests.length})`,'secondary')}
+      <h4>Resident invitation code</h4><div class="context row"><b>${esc(society.invite)}</b>${ib('copy','copy','Copy code')}</div>
+      <p>Residents use this code to request access. You decide who joins. Resetting the code keeps pending requests and stops new requests with the old code.</p>${btn('rotate','Reset invite code','secondary')}`:
       '<p>Your president manages invitations to this society.</p>'}
     <div class="actions">${btn('account','Manage account','primary')}</div>`);
+}
+function showJoinRequests(message=''){
+  if(!canReviewJoins()){modal.close();return;}
+  const rows=data.joinRequests.map(r=>`<section class="joinRequest">
+    <div class="line">${avatar({name:r.resident_name},42)}
+      <div><b>${esc(r.resident_name)}</b><div>House / flat ${esc(r.house_no)}</div>
+      <small>Requested ${stamp(r.requested_at)}</small></div></div>
+    <div class="actions">
+      ${btn('reviewJoinRequest:'+r.id+':approve',icon('check',18)+' Approve','primary')}
+      ${btn('reviewJoinRequest:'+r.id+':decline','Decline','secondary')}
+    </div></section>`).join('');
+  show('Join requests',`<div class="row"><b>${esc(society.name)}</b>${btn('joinRequests','Refresh','link')}</div>
+    ${message?`<div class="notice" role="status">${esc(message)}</div>`:''}
+    ${rows||'<p>No pending join requests.</p>'}<div class="error" role="alert"></div>`);
+}
+async function resolveJoin(action,id,decision){
+  let message;
+  try{
+    const result=await api(action,{id,decision});
+    message={approved:'Resident approved.',declined:'Request declined.',cancelled:'Request cancelled.'}[result.status];
+  }catch(err){message=err.message;}
+  await load();
+  refresh();
+  if(action==='reviewJoinRequest'&&canReviewJoins())showJoinRequests(message);
+  else notify(message);
 }
 
 
@@ -649,7 +701,7 @@ function rememberScroll(){
 }
 function refresh(pos=rememberScroll()){
   render();
-  if(social()){
+  if(social()&&user){
     const feed=$('#feedScroll');
     if(pos.searching)$('.feedSearch').hidden=false;
     feed.scrollTop=pos.feed||0;
@@ -756,7 +808,9 @@ async function sign(action,body){
   discussions.clear(); drafts.clear();
   localStorage.setItem('lokavaaz-visited','yes');
   await load();
-  go(society?'feed':'public');
+  const showColony=!user||user.role==='Resident';
+  go(society?'feed':showColony?'communities':'public');
+  if(action==='joinCommunity'&&pendingJoin())notify('Join request sent');
   if(action==='logout')showIntro();
   if((action==='register'||action==='createCommunity') && president())info();
 }
@@ -798,7 +852,7 @@ document.addEventListener('submit',async e=>{
       else localStorage.setItem('lokavaaz-area',JSON.stringify(body));
       areaFilter='all';modal.close();refresh();notify('Area saved');return;
     }
-    if(['login','register','createCommunity'].includes(action)){drafts.clear();await sign(action,body);return;}
+    if(['login','register','createCommunity','joinCommunity'].includes(action)){await sign(action,body);return;}
     if(body.image)body.image=await picture(body.image);
     if(body.confirm)body.confirm=true;
     if(body.progress!=null)body.progress=Number(body.progress);
@@ -878,15 +932,11 @@ document.addEventListener('click',async e=>{
       case 'act':act(key,Number(x));break;
       case 'account':account();break;
       case 'auth':auth(key);break;
-      case 'googleSetup':
-        show('Set up Google Sign-In',`<p>Google Sign-In is built in and ready. Add your Google OAuth 2.0 credentials to <code>.env</code> and restart the server:</p>
-          <div class="context" style="display:block;font-family:monospace;font-size:.88rem;white-space:pre-line">GOOGLE_CLIENT_ID=your-client-id
-GOOGLE_CLIENT_SECRET=your-client-secret
-GOOGLE_REDIRECT_URI=http://127.0.0.1:4173/auth/google/callback</div>
-          <p>See <code>.env.example</code> for the template. Register the redirect URI above in Google Cloud Console → APIs &amp; Services → Credentials.</p>
-          <div class="actions">${btn('close','Close','primary')}</div>`);
-        break;
       case 'society':info();break;
+      case 'joinRequests':
+        busy=true;await load();refresh();showJoinRequests();break;
+      case 'reviewJoinRequest':case 'cancelJoinRequest':
+        busy=true;await resolveJoin(action,id,x);break;
       case 'more':more();break;
       case 'history':show('Society timeline',timeline(activity(local))||'<p>No activity yet.</p>',true);break;
       case 'report':show('Term report',reportView(),true);modal.classList.add('report');reportList();break;
@@ -961,6 +1011,7 @@ async function init(){
         google_not_configured:'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env.',
         cancelled:'Google sign-in was cancelled.',
         invalid_state:'Google sign-in expired. Please try again.',
+        existing_email:'An account already uses this email. Sign in with your original method.',
         token_failed:'Could not complete Google sign-in. Check your OAuth credentials.',
         profile_failed:'Could not read your Google profile.',
         unverified_email:'Please use a verified Google email address.'
@@ -969,7 +1020,7 @@ async function init(){
       setTimeout(()=>notify(messages[authError]||'Could not sign in with Google.'),100);
     }
     const requested=location.hash.substring(1);
-    if(!user){ render(); return; }
+    if(!user&&!visitorPage(requested)){ render(); return; }
     go(Object.hasOwn(titles,requested)?requested:'feed');
   }catch(err){shell.innerHTML=`<div class="loading">Could not open Lokavaaz. ${esc(err.message)}<br><a href="/">Try again</a></div>`;}
 }
@@ -987,7 +1038,11 @@ async function checkForChanges(){
     if(JSON.stringify(next)!==JSON.stringify(data)){
       data=next; user=next.user; society=next.society;
       local=next.posts.filter(p=>p.sid); civic=next.posts.filter(p=>!p.sid);
-      refresh();
+      const waiting=previous.joinRequest?.status==='pending';
+      if(waiting&&society&&page==='communities')go('feed');
+      else refresh();
+      if(waiting&&society)notify('Your request to join '+society.name+' was approved.');
+      else if(waiting&&next.joinRequest?.status==='declined')notify('Your colony request was declined.');
     }
   } catch { /* Keep the current view while the local server is unavailable. */ }
   finally { checking=false; }

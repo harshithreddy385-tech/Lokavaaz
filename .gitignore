@@ -2,6 +2,8 @@ data/
 *.zip
 node_modules/
 .env
+.vercel/
+output/
 .env.*
 !.env.example
 *.sqlite

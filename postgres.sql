@@ -6,7 +6,18 @@ CREATE TABLE IF NOT EXISTS users (
   salt TEXT, hash BYTEA, demo INTEGER DEFAULT 0, face INTEGER DEFAULT 0, google_sub TEXT UNIQUE
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS resident_name TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS house_no TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;
+CREATE TABLE IF NOT EXISTS community_join_requests (
+  id SERIAL PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id), sid INTEGER NOT NULL REFERENCES societies(id),
+  resident_name TEXT NOT NULL, house_no TEXT NOT NULL, requested_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined','cancelled')),
+  reviewed_by INTEGER REFERENCES users(id), resolved_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_join ON community_join_requests(uid) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS colony_pending_joins ON community_join_requests(sid,id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS resident_join_history ON community_join_requests(uid,id);
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY, uid INTEGER REFERENCES users, expires BIGINT
 );

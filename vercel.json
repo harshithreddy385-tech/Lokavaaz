@@ -1,0 +1,30 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": null,
+  "outputDirectory": "public",
+  "regions": ["sin1"],
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "postgres.sql",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    { "source": "/api/:action", "destination": "/api/index?path=api/:action" },
+    { "source": "/file/:id", "destination": "/api/index?path=file/:id" },
+    { "source": "/auth/google", "destination": "/api/index?path=auth/google" },
+    { "source": "/auth/google/callback", "destination": "/api/index?path=auth/google/callback" },
+    { "source": "/healthz", "destination": "/api/index?path=healthz" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'" }
+      ]
+    }
+  ]
+}

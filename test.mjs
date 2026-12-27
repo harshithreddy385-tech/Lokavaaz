@@ -5,6 +5,7 @@ import {areaUpdates,areaView,normalizeArea} from './public/area.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
+import {request} from 'node:http';
 import {createApp} from './server.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -224,15 +225,68 @@ test('a referral publishes only reviewed fields and records official updates plu
   assert.equal((await a.post(id)).history[0].action,'Verified by resident');
 });
 
+test('public hosting allows guest reading and individual signup without a pilot password', async t=>{
+  const host='lokavaaz.example.test';
+  const origin='https://'+host;
+  const app=createApp(':memory:','',{},origin);
+  await app.ready;
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(async()=>{await new Promise(resolve=>app.close(resolve));await app.closeDatabase();});
+  const visit=(path,body,cookie='',extra={})=>new Promise((resolve,reject)=>{
+    const req=request({hostname:'127.0.0.1',port:app.address().port,path,method:body?'POST':'GET',
+      headers:{host,origin,cookie,'content-type':'application/json',...extra}},res=>{
+      let data='';
+      res.setEncoding('utf8');
+      res.on('data',piece=>data+=piece);
+      res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,
+        data:res.headers['content-type'].includes('json')?JSON.parse(data):data}));
+    });
+    req.on('error',reject);
+    req.end(body?JSON.stringify(body):undefined);
+  });
+  const home=await visit('/');
+  assert.equal(home.status,200);
+  assert.equal(home.headers['www-authenticate'],undefined);
+  assert.equal((await visit('/healthz')).status,200);
+  assert.equal((await visit('/api/state')).data.user,null);
+  const creds={name:'Maya Rao',email:'maya@example.test',mode:'resident',password:'trial-only-password'};
+  assert.equal((await visit('/api/register',creds,'',{origin:'https://other.example.test'})).status,403);
+  assert.equal((await visit('/api/demo',{as:'president'})).status,404);
+  const created=await visit('/api/register',creds);
+  assert.equal(created.status,200);
+  assert.equal(created.data.user.role,'Resident');
+  assert.equal(created.data.user.sid,null);
+  const cookie=created.headers['set-cookie'][0];
+  assert.match(cookie,/; Secure/);
+  assert.match(cookie,/HttpOnly/);
+  const sid=cookie.split(';')[0];
+  const president=await visit('/api/createCommunity',{society:'Test Colony',city:'Pune'},sid);
+  assert.equal(president.data.user.role,'President');
+  const loggedIn=president.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await visit('/api/post',draft,loggedIn)).status,200);
+  assert.equal((await visit('/api/state')).data.posts.length,0);
+  assert.equal((await visit('/api/logout',{},loggedIn)).status,200);
+  assert.equal((await visit('/api/state',null,loggedIn)).data.user,null);
+  const again=await visit('/api/login',creds);
+  assert.equal(again.data.user.id,created.data.user.id);
+  assert.equal(again.data.user.role,'President');
+});
+
 test('private society isolation, invitation rotation, login, photo access and demo separation',async t=>{
   const c=await fixture(t), h=await c(), r=await c(), other=await c(), outsider=await c(), demo=await c('official'), officer=await c();
   await h('register',register('Alice'));
   await other('register',register('Tom'));
   const first=(await h.state()).society.invite;
   await h('rotate',{});
-  await r('register',register('Dev',{mode:'join',invite:first}),400);
+  await r('register',register('Dev',{mode:'join',invite:first,house_no:'B-204'}),400);
   const invite=(await h.state()).society.invite;
-  await r('register',register('Dev',{mode:'join',invite}));
+  await r('register',register('Dev',{mode:'join',invite,house_no:'B-204'}));
+  const pending=await r.state();
+  assert.equal(pending.society,null);
+  assert.equal(pending.joinRequest.status,'pending');
+  assert.equal((await h.state()).society.members,1);
+  await h('reviewJoinRequest',{id:pending.joinRequest.id,decision:'approve'});
   assert.equal((await r.state()).society.invite,undefined);
   assert.equal((await h.state()).society.members,2);
   const {pid:id}=await r('post',{...draft,image:photo});
@@ -265,6 +319,83 @@ test('private society isolation, invitation rotation, login, photo access and de
   assert.equal(created.user.id,originalUser);
   assert.equal(created.user.role,'President');
   assert.equal((await other.state()).society.name,'Avengers');
+});
+
+test('only the target colony president can admit a resident, while City stays public',async t=>{
+  const c=await fixture(t), owner=await c(), other=await c(), resident=await c(), guest=await c();
+  await owner('register',register('Owner'));
+  await other('register',register('Other'));
+  const {society}=await owner.state();
+  const {pid}=await owner('post',{...draft,kind:'Issue',image:photo});
+  const image=(await owner.post(pid)).image;
+  const city=await owner('escalate',{id:pid,...report,city:society.city});
+  await owner('fundCreate',{title:'Street repairs',purpose:'Repair the lane',target:5000});
+  await resident('register',register('Riya',{mode:'join',invite:society.invite,house_no:'12/A'}));
+  const first=await resident.state();
+  const id=first.joinRequest.id;
+  assert.equal(first.user.sid,null);
+  assert.equal(first.user.house_no,null);
+  assert.equal(first.joinRequest.name,society.name);
+  assert.equal(first.joinRequest.status,'pending');
+  for(const client of [guest,resident,other]){
+    const state=await client.state();
+    assert.deepEqual(state.joinRequests,[]);
+    assert.deepEqual(state.fundraisers,[]);
+    assert.ok(!state.posts.some(p=>p.id===pid));
+    assert.ok(state.posts.some(p=>p.id===city.pid && p.sid===null));
+    await client.file(image,404);
+  }
+  const [row]=(await owner.state()).joinRequests;
+  assert.equal(row.id,id);
+  assert.equal(row.resident_name,'Riya');
+  assert.equal(row.house_no,'12/A');
+  assert.equal(row.email,undefined);
+  const approve={id,decision:'approve'};
+  await guest('reviewJoinRequest',approve,401);
+  await resident('reviewJoinRequest',approve,403);
+  await other('reviewJoinRequest',approve,409);
+  await other('cancelJoinRequest',{id},409);
+  await owner('reviewJoinRequest',{id,decision:'invalid'},400);
+  await resident('post',draft,403);
+  await resident('fundCreate',{title:'Repairs',purpose:'Lane',target:400},403);
+  const details={invite:society.invite.toLowerCase(),name:'Riya Sharma',house_no:'B-204'};
+  await resident('joinCommunity',details,409);
+  await resident('createCommunity',{city:'Pune',society:'Park'},409);
+  await owner('createCommunity',{city:'Pune',society:'Park'},409);
+  await owner('reviewJoinRequest',{id,decision:'decline'});
+  assert.equal((await resident.state()).joinRequest.status,'declined');
+  assert.equal((await resident.state()).society,null);
+  await owner('reviewJoinRequest',approve,409);
+  await resident('joinCommunity',{...details,house_no:' '},400);
+  await resident('joinCommunity',{...details,name:''},400);
+  await resident('joinCommunity',details);
+  const second=(await resident.state()).joinRequest;
+  await resident('cancelJoinRequest',{id:second.id});
+  assert.equal((await resident.state()).joinRequest.status,'cancelled');
+  assert.deepEqual((await owner.state()).joinRequests,[]);
+  await owner('reviewJoinRequest',{id:second.id,decision:'approve'},409);
+  const sent=await resident('joinCommunity',details);
+  assert.equal(sent.status,'pending');
+  const [last]=(await owner.state()).joinRequests;
+  assert.equal(last.resident_name,details.name);
+  await resident('logout',{});
+  await resident('login',register('Riya'));
+  assert.equal((await resident.state()).joinRequest.id,last.id);
+  await owner('reviewJoinRequest',{id:last.id,decision:'approve'});
+  await owner('reviewJoinRequest',{id:last.id,decision:'decline'},409);
+  const joined=await resident.state();
+  assert.equal(joined.user.id,first.user.id);
+  assert.equal(joined.user.name,'Riya');
+  assert.equal(joined.user.resident_name,details.name);
+  assert.equal(joined.user.house_no,details.house_no);
+  assert.equal(joined.society.id,society.id);
+  assert.equal(joined.society.members,2);
+  assert.equal(joined.joinRequest,null);
+  assert.equal(joined.fundraisers.length,1);
+  assert.ok(joined.posts.some(p=>p.id===pid));
+  await resident.file(image);
+  assert.deepEqual((await owner.state()).joinRequests,[]);
+  await resident('joinCommunity',details,409);
 });
 
 test('urgent review, decline reasons, reconsideration and permission records',async t=>{

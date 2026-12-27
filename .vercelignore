@@ -1,0 +1,17 @@
+.env
+.env.*
+.git
+.vercel
+node_modules
+data
+output
+*.sqlite*
+*.db*
+*.log
+*.zip
+*.cmd
+*.ps1
+*.md
+test*.mjs
+remove-demo-data.mjs
+view-database.mjs

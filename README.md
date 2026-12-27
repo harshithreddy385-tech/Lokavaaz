@@ -2,6 +2,12 @@
 
 Lokavaaz is a pilot for private society decisions and a publicly readable complaints board. It uses Node.js with PostgreSQL or local SQLite. See [PostgreSQL setup and deployment](POSTGRES-SETUP.md) for the PostgreSQL connection and first startup. There is no government connection.
 
+## Publish an update
+
+The public trial runs at [lokavaaz.vercel.app](https://lokavaaz.vercel.app/). Run `npm test` on Node.js 24, commit the application changes, and push or merge them into `main`. Vercel builds that branch and updates the public site after a successful deployment. Check the commit in the Vercel project's **Deployments** tab and open [the health check](https://lokavaaz.vercel.app/healthz) to confirm database connectivity.
+
+Vercel serves `public/` and routes requests to `api/index.mjs` using `vercel.json`. The production database is a separate Neon PostgreSQL database. Keep `DATABASE_URL` in Vercel's production environment. Previews need their own database for API requests. Never commit credentials, local data, or the `.vercel/` directory.
+
 ## Run on Windows
 
 1. Install Node.js 24 or newer if needed. Extract the entire ZIP. For PostgreSQL, follow [the setup guide](POSTGRES-SETUP.md) first.
@@ -15,7 +21,7 @@ The default server listens on the local computer only. Without `DATABASE_URL`, t
 
 To let other computers or phones on the same Wi-Fi use the app, start **start-lan.cmd** instead. It prints a network address such as `http://192.168.1.20:4173`; keep the window open and share that address with the group. If Windows Firewall asks, allow Node.js on private networks. The server accepts requests for its local network addresses and localhost only.
 
-One person chooses **Account → Create society** and shares the displayed invite code with the intended members. Each other person opens the network address, chooses **Account → Join with code**, and registers their own name, email and password. Members can then publish posts, vote and comment. The society president can reset the invite code to prevent new joins with the old code.
+One person signs in, chooses **Account → Add community** and shares the invitation code with residents. Each resident signs in, chooses **Colony → Join with code**, enters the code, confirms their name and house or flat number, and selects **Send request**. The president opens **More → Join requests** and chooses **Approve** or **Decline**. Approval unlocks private posts, projects and community funds. Anyone can select **Browse City board** without signing in or requesting membership.
 
 This mode is for a trusted local network. Do not expose the port through router port forwarding or use it for sensitive public deployments; the pilot uses plain HTTP and is not production hardened.
 
@@ -47,7 +53,7 @@ The viewer opens `data/lokavaaz.sqlite` read-only without starting a server or e
 
 ## Start with an empty community
 
-New installations start without sample accounts, communities or posts. Create a community or join one using an invitation code. The first member who creates a community becomes its president.
+New installations start without sample accounts, communities or posts. Create a community or request membership using an invitation code. The creator becomes the community president.
 
 ## Photos
 
@@ -61,7 +67,11 @@ Society records stay private. A referred public complaint has a single public co
 
 ## Separate private societies
 
-Choose **Account → Create society**. The creator becomes president. Select the society name at the top for the invitation code. Share that code only with intended residents. In a separate browser profile, pick **Account → Join with code**. New users in the same browser profile share one session, so sign out before switching private accounts. A president can rotate the invitation code to block future joins using the old code.
+Select the community name at the top for the invitation code. Share that code only with intended residents. Resetting the code prevents new requests with the old code. Pending requests stay in **Join requests** until the president decides or the resident cancels. A resident can have one pending request or belong to one community at a time. Sign out before switching accounts in the same browser profile.
+
+The join form starts with the registered name. The resident can change it for the membership without entering their email or password again. **Colony** shows the pending request and **Cancel request**. After cancellation or a decline the resident can submit another request. The president sees the submitted name, house or flat number and request date. The registered email stays private.
+
+PostgreSQL stores the request, status and review history in `community_join_requests`. Approval sets `sid`, `resident_name` and `house_no` on the existing `users` row, preserving the registered `name` and `email`. Existing memberships may have blank resident details. Residents can see their saved details under **Your account**.
 
 Regular approvals and permissions require at least one resident vote in favour and more votes for than against. Urgent issues can be reviewed immediately. Presidents may refer issues directly to the public desk. Requests for escalation appear in the review queue. Only the president can publish a referral. Approval creates a project, except for permissions, which become granted. Events and updates are informational. The view refreshes about every 20 seconds while visible, outside forms and reports.
 
