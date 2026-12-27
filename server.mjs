@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from './database.mjs';
+import { cityService } from './cities.mjs';
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { promisify } from 'node:util';
@@ -48,7 +49,7 @@ function amount(n) {
   return +n;
 }
 
-export function createApp(file = ':memory:', officerKey = '', google = {}, publicUrl = '') {
+export function createApp(file = ':memory:', officerKey = '', google = {}, publicUrl = '', adminEmail=process.env.LOKAVAAZ_ADMIN_EMAIL) {
   const site = publicUrl ? new URL(publicUrl) : null;
   if(site && (site.protocol!=='https:' || site.username || site.password || site.pathname!=='/' || site.search || site.hash)){
     throw new Error('PUBLIC_URL must be the HTTPS origin of the web app.');
@@ -71,6 +72,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
   const many = (sql,...args) => store.many(sql,...args);
   const run = (sql,...args) => store.run(sql,...args);
   const transact = fn => store.transact(fn);
+  const directory=cityService({one,many,run,field,check,now,adminEmail});
   const ready = (async () => {
     store = await openDatabase(file);
     if (store.postgres) {
@@ -128,6 +130,24 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     CREATE TRIGGER IF NOT EXISTS preserve_work BEFORE UPDATE ON work_records BEGIN SELECT RAISE(ABORT,'Work records are append only'); END;
     CREATE TRIGGER IF NOT EXISTS keep_work BEFORE DELETE ON work_records BEGIN SELECT RAISE(ABORT,'Work records are append only'); END;
     CREATE INDEX IF NOT EXISTS society_posts ON posts(sid);
+    CREATE TABLE IF NOT EXISTS city_profiles (
+      id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+      city TEXT NOT NULL, region TEXT NOT NULL, organization TEXT NOT NULL, description TEXT NOT NULL,
+      search_text TEXT NOT NULL, created_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'listed' CHECK (status IN ('listed','verified','hidden'))
+    );
+    CREATE INDEX IF NOT EXISTS city_status ON city_profiles(status,id);
+    CREATE INDEX IF NOT EXISTS city_creator ON city_profiles(owner_id);
+    CREATE TABLE IF NOT EXISTS city_decisions (
+      id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES city_profiles(id),
+      actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL, reason TEXT NOT NULL,
+      before_status TEXT NOT NULL, after_status TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS city_history ON city_decisions(profile_id,id);
+    CREATE TRIGGER IF NOT EXISTS protect_city_decisions BEFORE UPDATE ON city_decisions
+      BEGIN SELECT RAISE(ABORT,'City decisions are append only'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_city_decisions BEFORE DELETE ON city_decisions
+      BEGIN SELECT RAISE(ABORT,'City decisions are append only'); END;
     CREATE TABLE IF NOT EXISTS community_activity (
       id INTEGER PRIMARY KEY, sid INTEGER NOT NULL REFERENCES societies(id),
       actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -230,7 +250,8 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         WHERE sid=? AND status='pending' ORDER BY id`,sid) : [];
     return { user:u ?? null, society:society ?? null, posts, notifications, area, fundraisers, fundMembers,
       joinRequest:joinRequest?.status==='approved' ? null : joinRequest ?? null, joinRequests,
-      departments, types, topics, officerEnabled:!!officerKey, googleEnabled, googleWebClientId };
+      departments, types, topics, officerEnabled:!!officerKey, googleEnabled, googleWebClientId,
+      isAdmin:await directory.isAdmin(u) };
   }
 
   async function savedUpdates(u,posts) {
@@ -595,6 +616,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
   const assets = {'/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css','/park.svg':'park.svg','/mark.svg':'mark.svg',
     '/ui.mjs':'ui.mjs','/feed.mjs':'feed.mjs','/area.mjs':'area.mjs','/feed.css':'feed.css'};
   for(const name of ['park','road','water','faces']) assets['/photos/'+name+'.jpg']='photos/'+name+'.jpg';
+  for(const path of ['cities.html','cities.css','cities.mjs'])assets['/'+path]=path;
   const allowedHosts = new Set(['localhost','127.0.0.1']);
   if (process.env.LOKAVAAZ_LAN === '1') {
     for (const addresses of Object.values(networkInterfaces())) {
@@ -736,6 +758,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         ?? cookies.match(/(?:^|; *)chapter=([a-f0-9]+)/)?.[1] ?? '';
       const uid = (await one('SELECT uid FROM sessions WHERE token=? AND expires>?',key,Date.now()))?.uid;
       const u = uid ? (await member(uid)) : null;
+      if(req.method==='GET' && url==='/api/directory')return send(200,await directory.session(u));
       if (req.method === 'GET' && url === '/api/state') return send(200,(await state(u)));
       if (req.method === 'GET' && url.startsWith('/file/')) {
         const f = (await one('SELECT * FROM files WHERE id=? AND (sid IS NULL OR sid=?)',url.slice(6),u?.sid ?? -1));
@@ -746,6 +769,10 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       check(site ? req.headers.origin==='https://'+hostHeader : !req.headers.origin || req.headers.origin === 'http://'+req.headers.host,'Invalid origin.',403);
       check(req.headers['content-type'] === 'application/json','JSON required.',415);
       const action=url.slice(5);
+      if(action==='searchCities'||action==='cityAdmin'||action==='createCity'||action==='moderateCity'){
+        if(site) throttle('directory:'+client,180,60000);
+        if(action==='createCity')throttle('createCity:'+uid,10,600000);
+      }
       if(site){
         throttle('write:'+client,120,60000);
         if(['login','register','googleLogin'].includes(action))throttle('auth:'+client,20,60000);
@@ -770,6 +797,10 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         try { b=JSON.parse(b); } catch { check(false,'Invalid JSON.'); }
       }
       check(b && typeof b==='object','Invalid request.');
+      if(action==='searchCities')return send(200,await directory.search(b));
+      if(action==='cityAdmin')return send(200,await directory.admin(u,b));
+      if(action==='createCity')return send(200,await transact(()=>directory.create(u,b)));
+      if(action==='moderateCity')return send(200,await transact(()=>directory.moderate(u,b)));
       if(site && action==='login' && typeof b.email==='string')throttle('login:'+b.email.trim().toLowerCase().slice(0,180),12,300000);
       // Bind the signed Google ID token to this browser, even across serverless instances.
       let googleProfile;

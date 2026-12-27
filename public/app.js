@@ -51,7 +51,8 @@ for (const setting of ['size','visited']) {
 let current=null, reading=false, textSize=normalizeTextSize(localStorage.getItem('lokavaaz-size')), selectedType='', sortMode='Newest';
 let drafts=new Map();
 let areaDays=7, areaFilter='all';
-let cityFilter='';
+const requestedCity=(new URLSearchParams(location.search).get('city')||'').trim().slice(0,80);
+let cityFilter=normalizeArea(requestedCity);
 function selectedArea(){
   if(user)return data.area||{city:society?.city||'',locality:''};
   try{return JSON.parse(localStorage.getItem('lokavaaz-area')||'null')||{city:'',locality:''};}
@@ -70,6 +71,7 @@ applyTextSize();
 const titles={feed:'Colony feed',communities:'Your colony',projects:'Projects',records:'Records',saved:'Saved posts',review:'Review queue',public:'City board',publicRecords:'City records',area:'What’s new in your area',funds:'Community funds'};
 function cityChoices(){
   const cities=new Map();
+  if(normalizeArea(requestedCity))cities.set(normalizeArea(requestedCity),requestedCity);
   for(const p of civic||[])if(p.public_city){
     const key=normalizeArea(p.public_city);
     if(key&&!cities.has(key))cities.set(key,p.public_city);
@@ -149,6 +151,8 @@ function mountPage(html){
 function more(){
   const item=(action,ic,text)=>btn(action,icon(ic,22)+`<span>${text}</span>`+icon('right',18),'role');
   show('More',`<div class="more-list">
+    ${data.isAdmin?item('adminPortal','lock','Admin portal'):''}
+    ${item('cities','search','Find your city')}
     ${item('go:area','pin','What’s new in your area')}
     ${society?'':pendingJoin()?item('go:communities','clock','View join request'):item('auth:create','building','Add community')}
     ${canReviewJoins()?item('joinRequests','users',`Join requests (${data.joinRequests.length})`):''}
@@ -286,7 +290,7 @@ function render(){
       ${btn('filter',icon('tune',22),'icon '+(selectedType||sortMode!=='Newest'?'active':''),'aria-label="Filter and sort" title="Filter and sort"')}</div>
       ${selectedType||sortMode!=='Newest'?btn('clear',(selectedType||sortMode)+icon('close',16),'selection'):''}
       ${archive()?'<p class="guide">Completed work, including reports waiting for a resident to confirm.</p>':''}
-      ${publicSpace()?cityPicker():''}
+      ${publicSpace()?btn('cities',icon('search',18)+' Find your city or create a profile','link wide')+cityPicker():''}
       ${publicSpace()?'<p class="guide">City reports are public. No government agency is connected.</p>':''}
       ${publicSpace()?btn('go:area',icon('pin',18)+' What’s new in your area','link'):''}
       ${publicSpace()&&user&&!society?(pendingJoin()?btn('go:communities','View join request','link'):btn('auth:create',icon('plus',18)+' Add community','link')):''}
@@ -618,6 +622,7 @@ function account(){
   if(!user){go('communities');return;}
   show('Your account',`<div class="line identity">${avatar(user,43)}<div><b>${esc(user.name)}</b><div class="sub">${esc(society?.name||(pendingJoin()?'Colony request pending':user.role))}</div></div></div>
   ${society && user?.house_no?`<p class="sub">Resident · ${esc(user.resident_name)}<br>House / flat no. · ${esc(user.house_no)}</p>`:''}
+   ${data.isAdmin?btn('adminPortal',icon('lock')+'Admin portal','secondary wide'):''}
    <hr><h4>Your community</h4><div class="actions">
    ${society?btn('society','Community details','primary'):pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}
    ${canJoin()?btn('auth:join','Join with code','secondary'):''}${exitButton()}
@@ -959,6 +964,12 @@ document.addEventListener('click',async e=>{
     switch(action){
       case 'close':modal.close();break;
       case 'go':go(key);break;
+      case 'cities':{
+        const term=q||cityChoices().find(([key])=>key===cityFilter)?.[1]||'';
+        location.assign('/cities.html'+(term?'?city='+encodeURIComponent(term):''));
+        break;
+      }
+      case 'adminPortal':location.assign('/cities.html#admin');break;
       case 'editArea':editArea();break;
       case 'areaFilter':areaFilter=key;render();break;
       case 'areaDays':areaDays=Number(key);render();break;

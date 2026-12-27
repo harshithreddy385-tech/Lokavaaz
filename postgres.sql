@@ -104,3 +104,20 @@ CREATE TABLE IF NOT EXISTS community_activity (
 CREATE INDEX IF NOT EXISTS activity_by_community ON community_activity(sid,id);
 CREATE OR REPLACE TRIGGER preserve_community_activity BEFORE UPDATE OR DELETE ON community_activity
   FOR EACH ROW EXECUTE FUNCTION lokavaaz_preserve_record();
+
+CREATE TABLE IF NOT EXISTS city_profiles (
+  id SERIAL PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+  city TEXT NOT NULL, region TEXT NOT NULL, organization TEXT NOT NULL, description TEXT NOT NULL,
+  search_text TEXT NOT NULL, created_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'listed' CHECK (status IN ('listed','verified','hidden'))
+);
+CREATE INDEX IF NOT EXISTS city_status ON city_profiles(status,id);
+CREATE INDEX IF NOT EXISTS city_creator ON city_profiles(owner_id);
+CREATE TABLE IF NOT EXISTS city_decisions (
+  id SERIAL PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES city_profiles(id),
+  actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL, reason TEXT NOT NULL,
+  before_status TEXT NOT NULL, after_status TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS city_history ON city_decisions(profile_id,id);
+CREATE OR REPLACE TRIGGER protect_city_decisions BEFORE UPDATE OR DELETE ON city_decisions
+  FOR EACH ROW EXECUTE FUNCTION lokavaaz_preserve_record();

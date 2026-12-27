@@ -247,10 +247,10 @@ test('a referral publishes only reviewed fields and records official updates plu
   assert.equal((await a.post(id)).history[0].action,'Verified by resident');
 });
 
-async function hostedClient(t,google={}){
+async function hostedClient(t,google={},adminEmail=''){
   const host='lokavaaz.example.test';
   const origin='https://'+host;
-  const app=createApp(':memory:','',google,origin);
+  const app=createApp(':memory:','',google,origin,adminEmail);
   await app.ready;
   app.listen(0,'127.0.0.1');
   await once(app,'listening');
@@ -269,6 +269,77 @@ async function hostedClient(t,google={}){
   });
   return visit;
 }
+
+
+test('city profiles allow duplicates, enforce owner access, rank verified groups first and retain moderation history',async t=>{
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const webClientId='directory.example.test';
+  const email='platform-owner@example.test';
+  const visit=await hostedClient(t,{webClientId,keys:publicKey},email);
+  const cookie=r=>r.headers['set-cookie'][0].split(';')[0];
+  const sign=async(email,sub)=>{
+    const start=await visit('/api/googleStart',{});
+    const credential=await new SignJWT({email,sub,email_verified:true,name:'Test account',
+      nonce:start.data.nonce,iss:'https://accounts.google.com',aud:webClientId})
+      .setProtectedHeader({alg:'RS256'}).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return cookie(await visit('/api/googleLogin',{credential},cookie(start)));
+  };
+  const admin=await sign(email,'owner-subject');
+  const member=await sign('group@example.test','member-subject');
+  const guest=await visit('/api/directory');
+  assert.deepEqual(guest.data,{signedIn:false,isAdmin:false});
+  assert.equal((await visit('/api/directory',null,admin)).data.isAdmin,true);
+  assert.equal((await visit('/api/state',null,member)).data.isAdmin,false);
+  const profile={city:'Bengaluru',region:'Karnataka',organization:'East Residents',description:'Community news from our residents.',status:'verified',owner_id:1};
+  assert.equal((await visit('/api/createCity',profile)).status,403);
+  assert.equal((await visit('/api/createCity',{...profile,city:' '},member)).status,400);
+  const first=await visit('/api/createCity',profile,member);
+  assert.equal(first.status,200);
+  const id=first.data.id;
+  const second=await visit('/api/createCity',{...profile,organization:'West Residents'},member);
+  const lookup=async()=> (await visit('/api/searchCities',{q:' BENGALURU ',filter:'hidden'})).data;
+  const before=await lookup();
+  assert.equal(before.total,2);
+  assert.ok(before.rows.every(p=>p.status==='listed'));
+  assert.equal(before.rows[0].id,second.data.id);
+  assert.doesNotMatch(JSON.stringify(before),/@example|owner_id|creator|contact/);
+  const decision={id,action:'verify',reason:'Checked documents',revision:0};
+  for(const session of ['',member]){
+    assert.equal((await visit('/api/cityAdmin',{},session)).status,403);
+    assert.equal((await visit('/api/moderateCity',decision,session)).status,403);
+  }
+  assert.equal((await visit('/api/moderateCity',{...decision,reason:''},admin)).status,400);
+  const change=async(action,revision)=>visit('/api/moderateCity',{...decision,action,revision},admin);
+  assert.equal((await change('verify',0)).status,200);
+  assert.equal((await change('hide',0)).status,409);
+  const verified=await lookup();
+  assert.equal(verified.rows[0].status,'verified');
+  assert.equal(verified.rows[0].id,id);
+  assert.equal((await visit('/api/cityAdmin',{},admin)).data.summary.verified,1);
+  assert.equal((await change('revoke',1)).data.status,'listed');
+  assert.equal((await change('verify',2)).data.status,'verified');
+  assert.equal((await change('hide',3)).data.status,'hidden');
+  assert.equal((await lookup()).total,1);
+  assert.equal((await visit('/api/cityAdmin',{filter:'hidden'},admin)).data.rows[0].contact,'group@example.test');
+  assert.equal((await change('restore',4)).data.status,'listed');
+  assert.equal((await lookup()).total,2);
+  const log=(await visit('/api/cityAdmin',{filter:'history'},admin)).data;
+  assert.deepEqual(log.rows.map(r=>r.action),['restore','hide','verify','revoke','verify']);
+  assert.doesNotMatch(JSON.stringify(await lookup()),/Checked documents/);
+  await visit('/api/logout',{},admin);
+  assert.equal((await visit('/api/cityAdmin',{},admin)).status,403);
+});
+test('password registration cannot impersonate the portal owner',async t=>{
+  const data=register('FakeOwner',{mode:'resident'});
+  const visit=await hostedClient(t,{},data.email);
+  const registered=await visit('/api/register',data);
+  const session=registered.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await visit('/api/directory',null,session)).data.isAdmin,false);
+  assert.equal((await visit('/api/cityAdmin',{},session)).status,403);
+  for(const name of ['cities.html','cities.mjs','cities.css']){
+    assert.equal((await visit('/'+name)).status,200);
+  }
+});
 
 test('web sign-in validates the Google ID token and links returning residents by subject',async t=>{
   const {privateKey,publicKey}=await generateKeyPair('RS256');

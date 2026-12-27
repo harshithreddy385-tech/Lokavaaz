@@ -64,7 +64,7 @@ export async function openDatabase(target) {
     async many(sql, ...args) { return (await query(sql, args)).rows.map(row); },
     async run(sql, ...args) {
       // Only these inserts need their generated identifier in application code.
-      if (/^\s*INSERT INTO (?:societies|users|posts|history|fundraisers)\s*\(/i.test(sql)) sql += ' RETURNING id';
+      if (/^\s*INSERT INTO (?:societies|users|posts|history|fundraisers|city_profiles)\s*\(/i.test(sql)) sql += ' RETURNING id';
       const result = await query(sql, args);
       return { lastInsertRowid: result.rows[0]?.id, changes: result.rowCount };
     },

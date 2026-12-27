@@ -12,6 +12,14 @@ Vercel serves `public/` and routes requests to `api/index.mjs` using `vercel.jso
 
 The Google Cloud web client for the live site uses `https://lokavaaz.vercel.app` as its authorized JavaScript origin. Set only its public identifier as `GOOGLE_WEB_CLIENT_ID` in Vercel Production. Google Identity Services returns a signed ID token to the browser. The server verifies it against Google's public keys and the browser's sign-in nonce before starting a session. The existing local redirect flow and its client secret stay on the development machine.
 
+## City directory and admin portal
+
+Open **More → Find your city** to browse public groups. Signed-in members can create separate profiles for the same city. Verified groups appear first among matches. The badge reflects a review by Lokavaaz. It does not grant government authority or access to a private society.
+
+Set `LOKAVAAZ_ADMIN_EMAIL` on the server to the owner's Google address and restart or redeploy. Sign in through Google with that address and open **More → Admin portal**. Password-only accounts and demos cannot administer the directory. Leave the setting empty to disable portal access.
+
+Check the group, region and creator before verifying. You can revoke a badge, hide a listing or restore it without a badge. Each decision requires a private note and appears in the decision log. Hiding a listing leaves city reports intact.
+
 ## Run on Windows
 
 1. Install Node.js 24 or newer if needed. Extract the entire ZIP. For PostgreSQL, follow [the setup guide](POSTGRES-SETUP.md) first.
