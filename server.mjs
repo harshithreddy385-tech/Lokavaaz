@@ -143,6 +143,8 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       const societyColumns = new Set((await many('PRAGMA table_info(societies)')).map(c=>c.name));
       if (!societyColumns.has('address')) await store.exec('ALTER TABLE societies ADD COLUMN address TEXT');
       if (!societyColumns.has('postal_code')) await store.exec('ALTER TABLE societies ADD COLUMN postal_code TEXT');
+      if (!societyColumns.has('disbanded_at')) await store.exec('ALTER TABLE societies ADD COLUMN disbanded_at TEXT');
+      if (!societyColumns.has('disbanded_by')) await store.exec('ALTER TABLE societies ADD COLUMN disbanded_by INTEGER REFERENCES users(id)');
       const userColumns = new Set((await many('PRAGMA table_info(users)')).map(c=>c.name));
       if (!userColumns.has('google_sub')) {
         await store.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
@@ -218,7 +220,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       await many(`SELECT id,resident_name,house_no,requested_at FROM community_join_requests
         WHERE sid=? AND status='pending' ORDER BY id`,sid) : [];
     return { user:u ?? null, society:society ?? null, posts, notifications, area, fundraisers, fundMembers,
-      joinRequest:joinRequest ?? null, joinRequests,
+      joinRequest:joinRequest?.status==='approved' ? null : joinRequest ?? null, joinRequests,
       departments, types, topics, officerEnabled:!!officerKey, googleEnabled, googleWebClientId };
   }
 
@@ -271,7 +273,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     const resident = residentDetails(body);
     const invite = field(body.invite,'Invitation code').toUpperCase();
     const target = await one(`SELECT s.id FROM societies s JOIN users owner ON owner.sid=s.id
-      WHERE s.invite=? AND s.demo=0 AND owner.role='President' AND owner.demo=0${store.postgres?' FOR UPDATE':''}`,invite);
+      WHERE s.invite=? AND s.demo=0 AND s.disbanded_at IS NULL AND owner.role='President' AND owner.demo=0${store.postgres?' FOR UPDATE OF owner':''}`,invite);
     check(target,'Check the invitation code with your community president.');
     const result = await run(`INSERT INTO community_join_requests(uid,sid,resident_name,house_no,requested_at)
       VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`,uid,target.id,resident.name,resident.house,now());
@@ -321,10 +323,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       check(current && current.sid===u.sid,'Your community changed. Refresh and try again.',409);
       check(!await pendingMembership(u.id),
         'Cancel your pending request in Colony before adding a community.',409);
-      if (current.role==='President') {
-        check(!await one("SELECT id FROM community_join_requests WHERE sid=? AND status='pending'",current.sid),
-          'Review your pending join requests before adding a community.',409);
-      }
+      check(current.sid==null,'Leave or disband your current community before creating another.',409);
       const sid = await createSociety(b);
       await run('UPDATE users SET sid=?, role=?, resident_name=NULL, house_no=NULL WHERE id=?', sid, 'President', u.id);
       return (await member(u.id));
@@ -357,8 +356,34 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     return await member(inserted.lastInsertRowid);
   }
 
+  async function endMembership(action, b, u) {
+    const disband = action==='disbandCommunity';
+    check(!u.demo && u.sid && u.role===(disband?'President':'Resident'),
+      disband?'Only the community president can disband it.':'Only a resident can leave a community.',403);
+    check(b.sid===u.sid,'Your community changed. Refresh and try again.',409);
+    check(b.confirm===true,'Confirm your choice before continuing.');
+    if (disband) {
+      check(b.confirmation==='DISBAND','Type DISBAND to confirm.');
+      const stamp=now();
+      const closed=await run(`UPDATE societies SET disbanded_at=?,disbanded_by=?,invite=NULL
+        WHERE id=? AND demo=0 AND disbanded_at IS NULL`,stamp,u.id,u.sid);
+      check(closed.changes===1,'This community has already closed.',409);
+      await run(`UPDATE community_join_requests SET status='cancelled',resolved_at=?,reviewed_by=?
+        WHERE sid=? AND status='pending'`,stamp,u.id,u.sid);
+      await run("UPDATE users SET sid=NULL,role='Resident',resident_name=NULL,house_no=NULL WHERE sid=?",u.sid);
+      return {status:'disbanded'};
+    }
+    // Keep decisions that have already closed, but only current members vote on open items.
+    await run("DELETE FROM votes WHERE uid=? AND pid IN (SELECT id FROM posts WHERE sid=? AND status='Open')",u.id,u.sid);
+    await run('UPDATE users SET sid=NULL,resident_name=NULL,house_no=NULL WHERE id=? AND sid=?',u.id,u.sid);
+    return {status:'left'};
+  }
   async function change(action, b, u) {
     check(u,'Sign in to continue.',401);
+    // Recheck inside the write transaction, even if the request began before a departure.
+    const current=await membershipAccount(u.id);
+    check(current && current.sid===u.sid && current.role===u.role,'Your membership changed. Refresh and try again.',409);
+    if (action==='leaveCommunity'||action==='disbandCommunity') return endMembership(action,b,current);
     if (action === 'joinCommunity') return requestMembership(u.id,b);
     if (action === 'reviewJoinRequest') return reviewMembership(u.id,b);
     if (action === 'cancelJoinRequest') {

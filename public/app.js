@@ -150,12 +150,12 @@ function more(){
   const item=(action,ic,text)=>btn(action,icon(ic,22)+`<span>${text}</span>`+icon('right',18),'role');
   show('More',`<div class="more-list">
     ${item('go:area','pin','What’s new in your area')}
-    ${pendingJoin()?item('go:communities','clock','View join request'):item('auth:create','building','Add community')}
+    ${society?'':pendingJoin()?item('go:communities','clock','View join request'):item('auth:create','building','Add community')}
     ${canReviewJoins()?item('joinRequests','users',`Join requests (${data.joinRequests.length})`):''}
     ${society?item('society','building',esc(society.name))+item('go:funds','report','Community funds')+(president()?item('go:review','medal','Waiting for approval'):'')+
       item('go:saved','saved','Saved posts')+item('history','clock','Colony timeline')+item('report','report','Term report')+
       item(publicSpace()?'go:feed':'go:public',publicSpace()?'home':'public',publicSpace()?'My colony':'City board') : ''}
-    ${item('size','text','Text size: '+textSizeLabel())}${item('account','users',user?.demo?'Switch demo role':'Account and sign in')}</div>`);
+    ${item('size','text','Text size: '+textSizeLabel())}${item('account','users',user?.demo?'Switch demo role':'Account and sign in')}${exitButton()}</div>`);
 }
 function signInGate(){
   shell.classList.remove('social','reading');
@@ -289,7 +289,7 @@ function render(){
       ${publicSpace()?cityPicker():''}
       ${publicSpace()?'<p class="guide">City reports are public. No government agency is connected.</p>':''}
       ${publicSpace()?btn('go:area',icon('pin',18)+' What’s new in your area','link'):''}
-      ${publicSpace()&&user?(pendingJoin()?btn('go:communities','View join request','link'):btn('auth:create',icon('plus',18)+' Add community','link')):''}
+      ${publicSpace()&&user&&!society?(pendingJoin()?btn('go:communities','View join request','link'):btn('auth:create',icon('plus',18)+' Add community','link')):''}
       <div id="list"></div>
       ${publicSpace()?(!user?btn('go:communities','Sign in or join','primary compose'):''):btn('new',icon('plus',23)+'New post','primary compose')}
     </aside><section id="conversation"></section></main>`);
@@ -620,9 +620,9 @@ function account(){
   ${society && user?.house_no?`<p class="sub">Resident · ${esc(user.resident_name)}<br>House / flat no. · ${esc(user.house_no)}</p>`:''}
   ${data.googleEnabled?'<div class="googleWrap">'+googleButton()+'</div>':''}
    <hr><h4>Private societies</h4><div class="actions">
-   ${pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}${canJoin()?btn('auth:join','Join with code','secondary'):''}${btn('auth:login','Sign in','secondary')}
+   ${society?btn('society','Community details','primary'):pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}${canJoin()?btn('auth:join','Join with code','secondary'):''}${btn('auth:login','Sign in','secondary')}
    ${data.officerEnabled?btn('auth:official','Officer registration','secondary'):''}</div>
-   ${user?btn('logout','Sign out','link'):''}`);
+   ${exitButton()}${user?btn('logout','Sign out','link'):''}`);
 }
 function auth(mode){
   const label={resident:'Create account',create:'Add community',login:'Sign in',join:'Request to join',official:'Officer registration'}[mode];
@@ -656,6 +656,24 @@ function auth(mode){
     ${input('password','Password · 8+ characters','password','','required minlength="8" maxlength="128" autocomplete="'+(mode==='login'?'current':'new')+'-password"')}
     ${mode==='resident'?'<p>This is a public trial. Use a unique password and avoid sensitive personal details. Trial data may be removed.</p>':''}`,label));
 }
+function exitButton(){
+  if(!society||user?.demo||!['Resident','President'].includes(user?.role))return '';
+  return btn('exitCommunity',president()?'Disband community':'Leave community','exitCommunity');
+}
+function confirmExit(){
+  if(!exitButton())return;
+  const disband=president();
+  const label=disband?'Disband community':'Leave community';
+  const warning=disband?
+    '<p>This permanently closes the community for everyone. All members lose access, pending requests are cancelled and the invite code stops working.</p>'+
+    '<p>Accounts stay active. Private records remain archived and public City reports stay visible.</p>'+
+    input('confirmation','Type DISBAND to confirm','text','','required pattern="DISBAND" autocomplete="off" spellcheck="false"'):
+    '<p>You’ll lose access to private posts, projects and funds. Your votes on open items will be removed. Past contributions, posts and comments will stay in the community.</p>'+
+    '<p>Your account stays active. To return, you’ll need approval again.</p>';
+  show(label,form(disband?'disbandCommunity':'leaveCommunity',
+    `<h2>${esc(society.name)}</h2><p>${colonyAddress(society)}</p>${warning}`,label,society.id));
+  modal.querySelector('[data-action="close"]').focus();
+}
 function info(){
   show(society.name,`<div class="sub">${icon('lock')} Private · ${society.members} members</div>
     <p>${colonyAddress(society)}</p>
@@ -665,7 +683,7 @@ function info(){
       <h4>Resident invitation code</h4><div class="context row"><b>${esc(society.invite)}</b>${ib('copy','copy','Copy code')}</div>
       <p>Residents use this code to request access. You decide who joins. Resetting the code keeps pending requests and stops new requests with the old code.</p>${btn('rotate','Reset invite code','secondary')}`:
       '<p>Your president manages invitations to this society.</p>'}
-    <div class="actions">${btn('account','Manage account','primary')}</div>`);
+    <div class="actions">${btn('account','Manage account','primary')}</div>${exitButton()}`);
 }
 function showJoinRequests(message=''){
   if(!canReviewJoins()){modal.close();return;}
@@ -901,6 +919,11 @@ document.addEventListener('submit',async e=>{
       else localStorage.setItem('lokavaaz-area',JSON.stringify(body));
       areaFilter='all';modal.close();refresh();notify('Area saved');return;
     }
+    if(action==='leaveCommunity'||action==='disbandCommunity'){
+      await sign(action,{...body,sid:Number(f.dataset.id),confirm:true});
+      notify(action==='leaveCommunity'?'You left the community.':'Community disbanded.');
+      return;
+    }
     if(['login','register','createCommunity','joinCommunity'].includes(action)){await sign(action,body);return;}
     if(body.image)body.image=await picture(body.image);
     if(body.confirm)body.confirm=true;
@@ -982,6 +1005,7 @@ document.addEventListener('click',async e=>{
       case 'account':account();break;
       case 'auth':auth(key);break;
       case 'society':info();break;
+      case 'exitCommunity':confirmExit();break;
       case 'joinRequests':
         busy=true;await load();refresh();showJoinRequests();break;
       case 'reviewJoinRequest':case 'cancelJoinRequest':
@@ -1083,6 +1107,13 @@ async function checkForChanges(){
     const next=await api('state');
     if(busy || previous!==data)return;
     if(next.user?.id!==user?.id){ location.reload(); return; }
+    if(society && next.society?.id!==society.id){
+      discussions.clear();drafts.clear();
+      data=next;user=next.user;society=next.society;
+      local=next.posts.filter(p=>p.sid);civic=next.posts.filter(p=>!p.sid);
+      go('communities');notify('Your community membership has changed.');
+      return;
+    }
     if(modal.open || page==='report' || document.activeElement?.matches('input,select,textarea'))return;
     if(JSON.stringify(next)!==JSON.stringify(data)){
       data=next; user=next.user; society=next.society;

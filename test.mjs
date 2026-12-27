@@ -379,10 +379,89 @@ test('private society isolation, invitation rotation, login, photo access and de
   await demo('register',{mode:'create',...noEmail},403);
   await outsider('register',{mode:'create',...noEmail},401);
   const originalUser=(await other.state()).user.id;
+  const old=(await other.state()).society;
+  await other('createCommunity',noEmail,409);
+  await other('disbandCommunity',{sid:old.id,confirm:true,confirmation:'DISBAND'});
   const created=await other('createCommunity',noEmail);
   assert.equal(created.user.id,originalUser);
   assert.equal(created.user.role,'President');
   assert.equal((await other.state()).society.name,'Avengers');
+});
+
+test('leaving requires confirmation, revokes access and permits a fresh request',async t=>{
+  const c=await fixture(t),owner=await c(),resident=await c(),demo=await c('resident');
+  await owner('register',register('Owner'));
+  const {society}=await owner.state();
+  const join={name:'Dev',invite:society.invite,house_no:'A-12'};
+  await resident('register',register('Dev',{mode:'join',...join}));
+  await owner('reviewJoinRequest',{id:(await resident.state()).joinRequest.id,decision:'approve'});
+  const {pid}=await resident('post',{...draft,image:photo});
+  await resident('vote',{id:pid,value:1});
+  const image=(await resident.post(pid)).image;
+  const options={sid:society.id,confirm:true};
+  await owner('leaveCommunity',options,403);
+  await demo('leaveCommunity',{sid:1,confirm:true},403);
+  await resident('disbandCommunity',{...options,confirmation:'DISBAND'},403);
+  await resident('leaveCommunity',{sid:society.id},400);
+  await resident('leaveCommunity',{...options,sid:999},409);
+  await resident('createCommunity',register('Another'),409);
+  await resident('leaveCommunity',options);
+  const state=await resident.state();
+  assert.equal(state.society,null);
+  assert.equal(state.joinRequest,null);
+  assert.equal(state.user.house_no,null);
+  assert.equal(state.user.resident_name,null);
+  assert.equal((await owner.state()).society.members,1);
+  assert.equal((await owner.post(pid)).up,0);
+  await resident.file(image,404);
+  await resident('comment',{id:pid,body:'Hello'},404);
+  await resident('joinCommunity',join);
+  assert.equal((await resident.state()).joinRequest.status,'pending');
+});
+
+test('disband closes membership and invitations while preserving completed work and public cases',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'lokavaaz-closure-'));
+  const file=join(dir,'test.sqlite');
+  const c=await fixture(t,file),owner=await c(),resident=await c(),pending=await c(),other=await c();
+  try{
+    await owner('register',register('Owner'));
+    await other('register',register('Other'));
+    const {society,user}=await owner.state();
+    const join={mode:'join',invite:society.invite,house_no:'A-12'};
+    await resident('register',register('Resident',join));
+    await owner('reviewJoinRequest',{id:(await resident.state()).joinRequest.id,decision:'approve'});
+    await pending('register',register('Pending',join));
+    const {pid}=await owner('post',draft);
+    await resident('vote',{id:pid,value:1});
+    await owner('approve',{id:pid,...decision});
+    await owner('progress',{id:pid,...proof});
+    const issue=await resident('post',{...draft,kind:'Issue'});
+    const pub=await owner('escalate',{id:issue.pid,...report});
+    const opts={sid:society.id,confirm:true,confirmation:'DISBAND'};
+    await other('disbandCommunity',opts,409);
+    await owner('disbandCommunity',{...opts,confirmation:''},400);
+    await owner('disbandCommunity',opts);
+    for(const a of [owner,resident]){
+      const s=await a.state();
+      assert.equal(s.society,null);
+      assert.equal(s.user.role,'Resident');
+      assert.equal(s.user.house_no,null);
+      assert.equal(await a.post(pid),undefined);
+      assert.ok(await a.post(pub.pid));
+    }
+    assert.equal((await pending.state()).joinRequest.status,'cancelled');
+    await pending('joinCommunity',{...join,name:'Pending'},400);
+    await owner('rotate',{},403);
+    assert.ok((await other.state()).society);
+    const db=new DatabaseSync(file,{readOnly:true});
+    try{
+      const closed=db.prepare('SELECT * FROM societies WHERE id=?').get(society.id);
+      assert.equal(closed.invite,null);
+      assert.equal(closed.disbanded_by,user.id);
+      assert.ok(closed.disbanded_at);
+      assert.ok(db.prepare('SELECT event FROM work_records WHERE pid=?').get(pid));
+    }finally{db.close();}
+  }finally{await c.stop();rmSync(dir,{recursive:true,force:true});}
 });
 
 test('only the target colony president can admit a resident, while City stays public',async t=>{

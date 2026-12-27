@@ -14,7 +14,7 @@ function sideMenu(page,user,society){
     <hr>
     ${tab('history','clock','Colony timeline')}
     ${tab('go:public','public','City board')}
-    ${tab('auth:create','building','Add community')}
+    ${tab('society','building','Community details')}
     ${tab('more','menu','More')}
     ${btn('new',icon('plus',22)+'Create post','primary wide')}
   </aside>`;
