@@ -95,3 +95,12 @@ CREATE OR REPLACE TRIGGER preserve_work BEFORE UPDATE OR DELETE ON work_records
   FOR EACH ROW EXECUTE FUNCTION lokavaaz_preserve_record();
 CREATE OR REPLACE TRIGGER preserve_log BEFORE UPDATE OR DELETE ON history
   FOR EACH ROW EXECUTE FUNCTION lokavaaz_preserve_record();
+
+CREATE TABLE IF NOT EXISTS community_activity (
+  id BIGSERIAL PRIMARY KEY, sid INTEGER NOT NULL REFERENCES societies(id),
+  actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL, stamp TEXT NOT NULL,
+  target_id INTEGER, details TEXT, member_name TEXT, member_role TEXT, house_no TEXT
+);
+CREATE INDEX IF NOT EXISTS activity_by_community ON community_activity(sid,id);
+CREATE OR REPLACE TRIGGER preserve_community_activity BEFORE UPDATE OR DELETE ON community_activity
+  FOR EACH ROW EXECUTE FUNCTION lokavaaz_preserve_record();

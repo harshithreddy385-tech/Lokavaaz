@@ -1,6 +1,7 @@
 *{box-sizing:border-box}
 .exitCommunity{display:flex;width:100%;min-height:48px;border-radius:12px;background:#fff1ed;color:#a13222;font-weight:600;padding:10px;margin-top:14px}
 .exitCommunity:hover{background:#ffe1d9;color:#852416}
+.actions .exitCommunity{width:auto;margin:0;min-height:46px;padding-inline:16px}
 form:is([data-form="leaveCommunity"],[data-form="disbandCommunity"]) .primary{background:#ad3425;color:white}
 :root{font-family:"Segoe UI",system-ui,sans-serif;font-size:100%;color:#1e2442;--g:#b84e2e;--deep:#92391f;--soft:#f9eae2;--leaf:#3d7a47;--leaf-deep:#2a5c33;--leaf-soft:#e6f2e4;--indigo:#232952;--muted:#5a6078;--line:#e4d9c8;--hint:#f5eee2;--shadow:0 1px 2px #1e24421b}
 :root[data-text-size="small"]{font-size:90%}

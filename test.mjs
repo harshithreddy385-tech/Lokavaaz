@@ -435,12 +435,20 @@ test('disband closes membership and invitations while preserving completed work 
     await resident('vote',{id:pid,value:1});
     await owner('approve',{id:pid,...decision});
     await owner('progress',{id:pid,...proof});
-    const issue=await resident('post',{...draft,kind:'Issue'});
+    const issue=await resident('post',{...draft,kind:'Issue',image:photo});
+    const image=(await owner.post(issue.pid)).image;
+    await resident('comment',{id:issue.pid,body:'The pipe is still leaking.'});
+    await owner('fundCreate',{title:'Repairs',purpose:'Replace pipes',target:5000});
+    const fund=(await owner.state()).fundraisers[0];
+    const member=(await resident.state()).user;
+    for(const amount of [100,250])await owner('fundContribute',{id:fund.id,uid:member.id,amount});
     const pub=await owner('escalate',{id:issue.pid,...report});
     const opts={sid:society.id,confirm:true,confirmation:'DISBAND'};
     await other('disbandCommunity',opts,409);
     await owner('disbandCommunity',{...opts,confirmation:''},400);
     await owner('disbandCommunity',opts);
+    await resident.file(image,404);
+    await owner.file(image,404);
     for(const a of [owner,resident]){
       const s=await a.state();
       assert.equal(s.society,null);
@@ -453,13 +461,26 @@ test('disband closes membership and invitations while preserving completed work 
     await pending('joinCommunity',{...join,name:'Pending'},400);
     await owner('rotate',{},403);
     assert.ok((await other.state()).society);
-    const db=new DatabaseSync(file,{readOnly:true});
+    const db=new DatabaseSync(file);
     try{
       const closed=db.prepare('SELECT * FROM societies WHERE id=?').get(society.id);
       assert.equal(closed.invite,null);
       assert.equal(closed.disbanded_by,user.id);
       assert.ok(closed.disbanded_at);
       assert.ok(db.prepare('SELECT event FROM work_records WHERE pid=?').get(pid));
+      const log=db.prepare('SELECT * FROM community_activity WHERE sid=? ORDER BY id').all(society.id);
+      assert.equal(log.filter(e=>e.action==='disbandCommunity').length,1);
+      assert.equal(log.filter(e=>e.action==='memberAtClosure').length,2);
+      assert.equal(log.find(e=>e.action==='memberAtClosure'&&e.target_id===member.id).house_no,'A-12');
+      assert.deepEqual(log.filter(e=>e.action==='fundContribute').map(e=>JSON.parse(e.details).amount),[100,250]);
+      assert.throws(()=>db.prepare('DELETE FROM community_activity WHERE sid=?').run(society.id),/append only/);
+      assert.throws(()=>db.prepare("UPDATE community_activity SET action='changed' WHERE sid=?").run(society.id),/append only/);
+      assert.equal(db.prepare('SELECT body FROM comments WHERE pid=?').get(issue.pid).body,'The pipe is still leaking.');
+      assert.equal(db.prepare('SELECT publicId FROM posts WHERE id=?').get(issue.pid).publicId,pub.pid);
+      assert.equal(db.prepare('SELECT value FROM votes WHERE pid=?').get(pid).value,1);
+      assert.equal(db.prepare('SELECT amount FROM fund_contributions WHERE fund_id=?').get(fund.id).amount,250);
+      const fileRow=db.prepare('SELECT content FROM files WHERE id=? AND sid=?').get(image,society.id);
+      assert.equal(Buffer.from(fileRow.content).toString('base64'),photo.split(',')[1]);
     }finally{db.close();}
   }finally{await c.stop();rmSync(dir,{recursive:true,force:true});}
 });

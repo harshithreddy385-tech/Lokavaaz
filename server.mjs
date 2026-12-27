@@ -128,6 +128,15 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     CREATE TRIGGER IF NOT EXISTS preserve_work BEFORE UPDATE ON work_records BEGIN SELECT RAISE(ABORT,'Work records are append only'); END;
     CREATE TRIGGER IF NOT EXISTS keep_work BEFORE DELETE ON work_records BEGIN SELECT RAISE(ABORT,'Work records are append only'); END;
     CREATE INDEX IF NOT EXISTS society_posts ON posts(sid);
+    CREATE TABLE IF NOT EXISTS community_activity (
+      id INTEGER PRIMARY KEY, sid INTEGER NOT NULL REFERENCES societies(id),
+      actor_id INTEGER NOT NULL REFERENCES users(id), action TEXT NOT NULL, stamp TEXT NOT NULL,
+      target_id INTEGER, details TEXT, member_name TEXT, member_role TEXT, house_no TEXT);
+    CREATE INDEX IF NOT EXISTS activity_by_community ON community_activity(sid,id);
+    CREATE TRIGGER IF NOT EXISTS preserve_community_activity BEFORE UPDATE ON community_activity
+      BEGIN SELECT RAISE(ABORT,'Community activity is append only'); END;
+    CREATE TRIGGER IF NOT EXISTS keep_community_activity BEFORE DELETE ON community_activity
+      BEGIN SELECT RAISE(ABORT,'Community activity is append only'); END;
     CREATE INDEX IF NOT EXISTS activity ON history(pid);
     CREATE INDEX IF NOT EXISTS discussion ON comments(pid);
     CREATE TRIGGER IF NOT EXISTS watch_saved AFTER INSERT ON saved BEGIN
@@ -261,6 +270,10 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     return id;
   }
   // Membership changes run in one transaction. SQLite already holds a write lock.
+  // Audit only community actions. Never copy raw requests, passwords or invitation codes.
+  const audit = (sid,actor,action,target=null,details=null,stamp=now()) =>
+    run('INSERT INTO community_activity(sid,actor_id,action,stamp,target_id,details) VALUES(?,?,?,?,?,?)',
+      sid,actor,action,stamp,target,details===null?null:JSON.stringify(details));
   const membershipAccount = id => one(`SELECT id,sid,role,demo FROM users WHERE id=?${store.postgres?' FOR UPDATE':''}`,id);
   const pendingMembership = uid => one("SELECT id FROM community_join_requests WHERE uid=? AND status='pending'",uid);
   async function requestMembership(uid, body) {
@@ -278,6 +291,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     const result = await run(`INSERT INTO community_join_requests(uid,sid,resident_name,house_no,requested_at)
       VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`,uid,target.id,resident.name,resident.house,now());
     check(result.changes===1,duplicate,409);
+    await audit(target.id,uid,'joinCommunity',target.id);
     return {status:'pending'};
   }
   async function reviewMembership(uid, body) {
@@ -325,6 +339,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
         'Cancel your pending request in Colony before adding a community.',409);
       check(current.sid==null,'Leave or disband your current community before creating another.',409);
       const sid = await createSociety(b);
+      await audit(sid,u.id,'createCommunity');
       await run('UPDATE users SET sid=?, role=?, resident_name=NULL, house_no=NULL WHERE id=?', sid, 'President', u.id);
       return (await member(u.id));
     }
@@ -353,6 +368,7 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
     const inserted = await run('INSERT INTO users(sid,name,role,email,salt,hash) VALUES (?,?,?,?,?,?)',
       sid,name,role,email,salt,await passwordHash(password,salt));
     if (b.mode==='join') await requestMembership(inserted.lastInsertRowid,b);
+    if (sid) await audit(sid,inserted.lastInsertRowid,'createCommunity');
     return await member(inserted.lastInsertRowid);
   }
 
@@ -362,18 +378,30 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       disband?'Only the community president can disband it.':'Only a resident can leave a community.',403);
     check(b.sid===u.sid,'Your community changed. Refresh and try again.',409);
     check(b.confirm===true,'Confirm your choice before continuing.');
+    if(disband)check(b.confirmation==='DISBAND','Type DISBAND to confirm.');
+    const stamp=now();
+    if(disband && store.postgres) await many('SELECT id FROM users WHERE sid=? ORDER BY id FOR UPDATE',u.sid);
+    // Capture roles and addresses before removing access. The original files, posts,
+    // conversations, votes, funds and work records stay linked to the archived society.
+    const snapshot=await run(`INSERT INTO community_activity
+      (sid,actor_id,action,stamp,target_id,member_name,member_role,house_no)
+      SELECT sid,?,?,?,id,coalesce(resident_name,name),role,house_no FROM users
+      WHERE sid=?${disband?'':' AND id=?'}`,u.id,disband?'memberAtClosure':'leaveCommunity',stamp,
+      u.sid,...(disband?[]:[u.id]));
     if (disband) {
-      check(b.confirmation==='DISBAND','Type DISBAND to confirm.');
-      const stamp=now();
       const closed=await run(`UPDATE societies SET disbanded_at=?,disbanded_by=?,invite=NULL
         WHERE id=? AND demo=0 AND disbanded_at IS NULL`,stamp,u.id,u.sid);
       check(closed.changes===1,'This community has already closed.',409);
-      await run(`UPDATE community_join_requests SET status='cancelled',resolved_at=?,reviewed_by=?
+      const cancelled=await run(`UPDATE community_join_requests SET status='cancelled',resolved_at=?,reviewed_by=?
         WHERE sid=? AND status='pending'`,stamp,u.id,u.sid);
+      await audit(u.sid,u.id,'disbandCommunity',u.sid,{members:snapshot.changes,cancelledRequests:cancelled.changes},stamp);
       await run("UPDATE users SET sid=NULL,role='Resident',resident_name=NULL,house_no=NULL WHERE sid=?",u.sid);
       return {status:'disbanded'};
     }
     // Keep decisions that have already closed, but only current members vote on open items.
+    await run(`INSERT INTO community_activity(sid,actor_id,action,stamp,target_id,details)
+      SELECT p.sid,v.uid,'voteWithdrawnOnExit',?,p.id,CAST(v.value AS TEXT) FROM votes v
+      JOIN posts p ON p.id=v.pid WHERE v.uid=? AND p.sid=? AND p.status='Open'`,stamp,u.id,u.sid);
     await run("DELETE FROM votes WHERE uid=? AND pid IN (SELECT id FROM posts WHERE sid=? AND status='Open')",u.id,u.sid);
     await run('UPDATE users SET sid=NULL,resident_name=NULL,house_no=NULL WHERE id=? AND sid=?',u.id,u.sid);
     return {status:'left'};
@@ -391,6 +419,8 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       const cancelled = await run(`UPDATE community_join_requests SET status='cancelled',resolved_at=?
         WHERE id=? AND uid=? AND status='pending'`,now(),b.id,u.id);
       check(cancelled.changes===1,'This request is no longer pending.',409);
+      const request=await one('SELECT sid FROM community_join_requests WHERE id=?',b.id);
+      await audit(request.sid,u.id,action,b.id);
       return {status:'cancelled'};
     }
     if (action === 'fundCreate') {
@@ -399,8 +429,9 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       const purpose = field(b.purpose,'Purpose',1500,4);
       const target = amount(b.target);
       check(target > 0,'Enter a target greater than zero.');
-      await run('INSERT INTO fundraisers(sid,created_by,title,purpose,target,created) VALUES(?,?,?,?,?,?)',
+      const fund=await run('INSERT INTO fundraisers(sid,created_by,title,purpose,target,created) VALUES(?,?,?,?,?,?)',
         u.sid,u.id,title,purpose,target,now());
+      if(!u.demo)await audit(u.sid,u.id,action,fund.lastInsertRowid);
       return {};
     }
     if (action === 'fundContribute') {
@@ -780,6 +811,13 @@ export function createApp(file = ':memory:', officerKey = '', google = {}, publi
       return send(200,(await transact(async()=>{
         const last = (await one('SELECT coalesce(max(id),0) AS id FROM history')).id;
         const result = (await change(action,b,u));
+        if(u.sid && !u.demo && !['area','readNotifications','leaveCommunity','disbandCommunity','fundCreate'].includes(action)){
+          const details=action==='vote'?{value:b.value}:action==='save'?{saved:!!b.save}:
+            action==='fundContribute'?{member:b.uid,amount:amount(b.amount)}:
+            action==='reviewJoinRequest'?{decision:b.decision}:action==='escalate'?{publicId:result.pid}:null;
+          const target=action==='rotate'?u.sid:action==='post'?result.pid:b.id;
+          await audit(u.sid,u.id,action,target,details);
+        }
         // Actions you just performed are already read in your own inbox.
         (await run(`INSERT OR IGNORE INTO notification_reads(uid,event)
           SELECT ?, 'h:' || h.id FROM history h WHERE h.id>? AND EXISTS (

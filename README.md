@@ -29,6 +29,14 @@ One person signs in, chooses **Account → Add community** and shares the invita
 
 This mode is for a trusted local network. Do not expose the port through router port forwarding or use it for sensitive public deployments; the pilot uses plain HTTP and is not production hardened.
 
+## Exit or disband a community
+
+Open **Your account → Exit community** as a resident. Leaving removes private access and withdraws votes on open items. A new join request needs approval. **Sign out** keeps your membership.
+
+The president can choose **Disband community** and type **DISBAND** to confirm. This disables the invitation, cancels pending requests and removes all active memberships. Public cases remain visible. Private photos, posts, comments, votes, funds and work records remain in their original tables under the same society ID. The app has no restore button.
+
+In pgAdmin, check `societies.disbanded_at` and `disbanded_by`. Filter `community_activity` by `sid` to review actions. Each `memberAtClosure` row stores a member's ID, name, role and house number at closure. The activity log begins when this update is installed. Restrict database access to trusted administrators because archived records contain private information.
+
 ## View local accounts and activity
 
 For PostgreSQL, browse the tables in pgAdmin. **View-Database.cmd** opens the Windows Database Explorer for the local SQLite file `data/lokavaaz.sqlite` only.

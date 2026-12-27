@@ -155,7 +155,7 @@ function more(){
     ${society?item('society','building',esc(society.name))+item('go:funds','report','Community funds')+(president()?item('go:review','medal','Waiting for approval'):'')+
       item('go:saved','saved','Saved posts')+item('history','clock','Colony timeline')+item('report','report','Term report')+
       item(publicSpace()?'go:feed':'go:public',publicSpace()?'home':'public',publicSpace()?'My colony':'City board') : ''}
-    ${item('size','text','Text size: '+textSizeLabel())}${item('account','users',user?.demo?'Switch demo role':'Account and sign in')}${exitButton()}</div>`);
+    ${item('size','text','Text size: '+textSizeLabel())}${item('account','users',user?'Your account':'Sign in')}${exitButton()}</div>`);
 }
 function signInGate(){
   shell.classList.remove('social','reading');
@@ -618,11 +618,11 @@ function account(){
   if(!user){go('communities');return;}
   show('Your account',`<div class="line identity">${avatar(user,43)}<div><b>${esc(user.name)}</b><div class="sub">${esc(society?.name||(pendingJoin()?'Colony request pending':user.role))}</div></div></div>
   ${society && user?.house_no?`<p class="sub">Resident · ${esc(user.resident_name)}<br>House / flat no. · ${esc(user.house_no)}</p>`:''}
-  ${data.googleEnabled?'<div class="googleWrap">'+googleButton()+'</div>':''}
-   <hr><h4>Private societies</h4><div class="actions">
-   ${society?btn('society','Community details','primary'):pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}${canJoin()?btn('auth:join','Join with code','secondary'):''}${btn('auth:login','Sign in','secondary')}
+   <hr><h4>Your community</h4><div class="actions">
+   ${society?btn('society','Community details','primary'):pendingJoin()?btn('go:communities','View join request','primary'):btn('auth:create','Add community','primary')}
+   ${canJoin()?btn('auth:join','Join with code','secondary'):''}${exitButton()}
    ${data.officerEnabled?btn('auth:official','Officer registration','secondary'):''}</div>
-   ${exitButton()}${user?btn('logout','Sign out','link'):''}`);
+   ${btn('logout','Sign out','link')}`);
 }
 function auth(mode){
   const label={resident:'Create account',create:'Add community',login:'Sign in',join:'Request to join',official:'Officer registration'}[mode];
@@ -658,15 +658,15 @@ function auth(mode){
 }
 function exitButton(){
   if(!society||user?.demo||!['Resident','President'].includes(user?.role))return '';
-  return btn('exitCommunity',president()?'Disband community':'Leave community','exitCommunity');
+  return btn('exitCommunity',president()?'Disband community':'Exit community','exitCommunity');
 }
 function confirmExit(){
   if(!exitButton())return;
   const disband=president();
-  const label=disband?'Disband community':'Leave community';
+  const label=disband?'Disband community':'Exit community';
   const warning=disband?
     '<p>This permanently closes the community for everyone. All members lose access, pending requests are cancelled and the invite code stops working.</p>'+
-    '<p>Accounts stay active. Private records remain archived and public City reports stay visible.</p>'+
+    '<p>Accounts stay active. The database keeps the member list, posts, comments, photos, votes, funds and work history in a private archive. Public City reports stay visible.</p>'+
     input('confirmation','Type DISBAND to confirm','text','','required pattern="DISBAND" autocomplete="off" spellcheck="false"'):
     '<p>You’ll lose access to private posts, projects and funds. Your votes on open items will be removed. Past contributions, posts and comments will stay in the community.</p>'+
     '<p>Your account stays active. To return, you’ll need approval again.</p>';
